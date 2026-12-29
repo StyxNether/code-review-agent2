@@ -518,6 +518,13 @@ H2 在 H1 侧的主要风险集中在 **P0-2（类型/契约命名）** 与 **P1
 - [x] 全量门禁绿（typecheck / lint / test 503 passed / build / test:e2e 3 passed / eval 9/9 / 离线安装通过）
 - [x] `docs/PROGRESS.md` 与 `docs/REVIEW.md` 已更新；整改 commit 已推送 `origin/main`（`abba14f` 及收尾提交）；向用户输出总结与下一轮提示词
 
+**最终交付确认（2026-12-29）**
+- [x] 远端同步与匿名访问：收尾前本地 `HEAD == 9235df3`，GitHub API 确认 `origin/main` 同 SHA、仓库 `private=false`，匿名访问 `README.md`/`docs/Design.md`/`docs/REVIEW.md`/`packages/cli/src/eval/cases.ts` 均 HTTP 200（本机 `github.com`/`git ls-remote` 偶发连接重置，API 稳定；收尾 docs commit 推送后 `origin/main` 前移）
+- [x] README/Design 与实现一致：只读子代理审计发现 7 处文档与实现不一致（模型切换按全局预算而非 per-model 上下文能力、environment/状态栏实际字段与 git、`patches/` fixture 目录、eval `allowExec` 仅 review 用例、记忆页镜像状态、未知思考挡位保留字段冲突、预设环境变量名），均已按实现修正文档（无代码行为变更）；README 演示步骤 1 补充“已有 `~/.cra2` 配置时用临时 `CRA2_HOME` 进入引导”的说明
+- [x] 演示脚本与备份包步骤：演示脚本逐步可执行（e2e 覆盖 onboarding→写入/审批/diff→审查→记忆→设置）；`git archive --format=zip --prefix=code-review-agent2/ -o "../STUDENT_ID_NAME.zip" HEAD` 实测约 694 KiB（274 个文件 + 40 个目录条目），不含 `AGENTS.md`/`docs/PROGRESS.md`/`node_modules`/`.env*`/`out`/`.pptx`；学号姓名仅在本地按课程要求命名，未写入仓库
+- [x] 全量门禁：typecheck / lint / test **503 passed**（protocol 60、core 357、server 21、web 12、cli 53；56 files）/ build / Playwright **3 passed** / eval **9/9** / `pnpm install --frozen-lockfile --offline` 通过
+- [x] P2 未做（用户未指定，全部保持 `docs/PROGRESS.md` Backlog）；收尾 docs commit 提交并推送 `origin/main`（推送结果与最终 SHA 记录于 `docs/PROGRESS.md`）
+
 ---
 
 ## 11. 附录 B：评审局限
