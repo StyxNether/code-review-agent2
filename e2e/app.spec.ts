@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Route } from '@playwright/test';
 
 const TOKEN = 'e2e-token-123';
 
@@ -491,6 +491,144 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
     'missing-file 404',
     'provider-models 502',
   ]);
+});
+
+test('tool output artifacts can be previewed and downloaded without leaking server paths', async ({
+  page,
+}) => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'cra2-e2e-artifact-ws-'));
+  const lines = Array.from(
+    { length: 1600 },
+    (_, index) => `big line ${String(index + 1).padStart(4, '0')} ${'x'.repeat(40)}`,
+  );
+  writeFileSync(path.join(workspace, 'big-output.txt'), `${lines.join('\n')}\n`);
+
+  await page.goto(`/?token=${TOKEN}`);
+  await expect(page.getByTestId('empty-chat-page').or(page.getByTestId('chat-view'))).toBeVisible();
+
+  const createdWorkspace = await page.evaluate(async (workspacePath) => {
+    const response = await fetch('/api/workspaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: workspacePath }),
+    });
+    if (!response.ok) {
+      throw new Error(`create workspace failed: ${String(response.status)}`);
+    }
+    return (await response.json()) as { workspace: { id: string } };
+  }, workspace);
+
+  await page.reload();
+  await expect(page.getByTestId('empty-chat-page').or(page.getByTestId('chat-view'))).toBeVisible();
+  await page.getByLabel('当前工作区').selectOption(createdWorkspace.workspace.id);
+  await expect(page.getByLabel('当前工作区')).toHaveValue(createdWorkspace.workspace.id);
+  await page.getByTestId('new-session').click();
+  await expect(page.getByTestId('chat-view')).toBeVisible();
+
+  await page.getByLabel('消息输入').fill('large-output-test');
+  await page.getByTestId('send-button').click();
+  await expect(page.getByTestId('message-assistant').last()).toContainText('大文件读取完成。');
+
+  const toolCard = page.getByTestId('tool-card').last();
+  await expect(toolCard).toContainText('读取文件');
+  await expect(toolCard).toContainText('成功');
+  const previewButton = toolCard.getByTestId('tool-artifact-preview');
+  const downloadButton = toolCard.getByTestId('tool-artifact-download');
+  await expect(previewButton).toBeVisible();
+  await expect(downloadButton).toBeVisible();
+
+  // No server filesystem path may appear anywhere on the page.
+  const pageText = await page.locator('body').innerText();
+  const pageHtml = await page.content();
+  expect(pageText).not.toContain('cra2-e2e-home-');
+  expect(pageHtml).not.toContain('cra2-e2e-home-');
+  expect(pageHtml).not.toMatch(/[\\/]artifacts[\\/](sess_|call_)/);
+
+  // Preview modal: loading → truncated preview, focusable close, Escape closes and restores focus.
+  await previewButton.click();
+  const dialog = page.getByTestId('tool-output-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toHaveAttribute('role', 'dialog');
+  await expect(dialog).toHaveAttribute('aria-modal', 'true');
+  await expect(page.getByTestId('tool-output-close')).toBeFocused();
+  const previewContent = page.getByTestId('tool-output-content');
+  await expect(previewContent).toBeVisible();
+  await expect(previewContent).toContainText('big-output.txt');
+  await expect(previewContent).toContainText('big line 0001');
+  await expect(page.getByTestId('tool-output-truncated')).toContainText('仅预览前 50000 字符');
+  await expect(dialog).not.toContainText('cra2-e2e-home-');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('tool-output-modal')).toHaveCount(0);
+  await expect(previewButton).toBeFocused();
+
+  // Download through the authenticated endpoint (blob download named <toolCallId>.txt).
+  await previewButton.click();
+  await expect(dialog).toBeVisible();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('tool-output-download').click(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/^call_read_\d+\.txt$/);
+  const downloadPath = await download.path();
+  expect(downloadPath).not.toBeNull();
+  const downloaded = readFileSync(downloadPath as string, 'utf8');
+  expect(downloaded.length).toBeGreaterThan(64 * 1024);
+  expect(downloaded).toContain('big-output.txt');
+  expect(downloaded).toContain('big line 0001');
+  expect(downloaded).toContain('还有更多内容');
+  await page.getByTestId('tool-output-close').click();
+  await expect(page.getByTestId('tool-output-modal')).toHaveCount(0);
+
+  // Escape keeps working after state transitions drop focus from a control:
+  // retry (loading removes the focused retry button) and download-in-progress
+  // (the download button is disabled while the request is in flight).
+  const artifactRoute = /\/api\/sessions\/[^/]+\/artifacts\/[^/]+$/;
+  let artifactRequests = 0;
+  const errorHandler = async (route: Route): Promise<void> => {
+    artifactRequests += 1;
+    if (artifactRequests === 1) {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: { code: 'artifact_not_found', message: '完整输出不存在或已不可用' },
+        }),
+      });
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await route.continue();
+  };
+  await page.route(artifactRoute, errorHandler);
+  await previewButton.click();
+  await expect(page.getByTestId('tool-output-error')).toContainText('完整输出不存在或已不可用');
+  const retryResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      /\/api\/sessions\/[^/]+\/artifacts\/[^/]+$/.test(new URL(response.url()).pathname),
+  );
+  await page.getByTestId('tool-output-retry').click();
+  await expect(page.getByTestId('tool-output-loading')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('tool-output-modal')).toHaveCount(0);
+  await retryResponse;
+  await page.unroute(artifactRoute, errorHandler);
+
+  const slowHandler = async (route: Route): Promise<void> => {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await route.continue();
+  };
+  await page.route(artifactRoute, slowHandler);
+  await previewButton.click();
+  await expect(page.getByTestId('tool-output-content')).toBeVisible();
+  const pendingDownload = page.waitForEvent('download');
+  await page.getByTestId('tool-output-download').click();
+  await expect(page.getByTestId('tool-output-download')).toContainText('下载中…');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('tool-output-modal')).toHaveCount(0);
+  const secondDownload = await pendingDownload;
+  expect(secondDownload.suggestedFilename()).toMatch(/^call_read_\d+\.txt$/);
+  await page.unroute(artifactRoute, slowHandler);
 });
 
 test('denying an approval reports the reason back to the model without writing files', async ({

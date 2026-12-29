@@ -94,10 +94,27 @@ function createFakeModel() {
       if (toolText.includes('已写入 hello.txt')) {
         return { kind: 'text', text: '已完成写入。' };
       }
+      if (toolText.includes('big-output.txt')) {
+        return { kind: 'text', text: '大文件读取完成。' };
+      }
       if (toolText.includes('审批被拒绝') || toolText.includes('已拒绝')) {
         return { kind: 'text', text: '好的，已取消写入。' };
       }
       return { kind: 'text', text: '工具已执行。' };
+    }
+    if (userText.includes('large-output-test')) {
+      toolCallCounter += 1;
+      return {
+        kind: 'tool',
+        text: '读取大输出文件。',
+        toolCalls: [
+          {
+            id: `call_read_${String(toolCallCounter)}`,
+            name: 'read_file',
+            arguments: JSON.stringify({ path: 'big-output.txt' }),
+          },
+        ],
+      };
     }
     if (userText.includes('xss-test')) {
       return {

@@ -11,6 +11,11 @@ import {
   ReviewCreateRequestSchema,
   SendMessageRequestSchema,
   SessionPatchRequestSchema,
+  TOOL_ARTIFACT_ID_MAX_LENGTH,
+  TOOL_ARTIFACT_MAX_BYTES,
+  ToolArtifactIdSchema,
+  ToolArtifactParamsSchema,
+  ToolArtifactResponseSchema,
   WorkspaceCreateRequestSchema,
 } from '../src/index.js';
 
@@ -93,6 +98,63 @@ describe('api schemas', () => {
       ReviewCreateRequestSchema.safeParse({ workspaceId: 'w1', paths: ['a.ts'], stdin: 'x' }).success,
     ).toBe(false);
     expect(ReviewCreateRequestSchema.safeParse({ paths: ['a.ts'], perFile: true }).success).toBe(true);
+  });
+
+  it('validates tool artifact ids, params and response strictly', () => {
+    expect(ToolArtifactIdSchema.parse('sess_abc-123')).toBe('sess_abc-123');
+    expect(ToolArtifactIdSchema.safeParse('a'.repeat(TOOL_ARTIFACT_ID_MAX_LENGTH)).success).toBe(true);
+    const invalidIds = [
+      '',
+      '.',
+      '..',
+      '../evil',
+      'a/b',
+      'a\\b',
+      'a.b',
+      'a b',
+      'a:b',
+      'a%2fb',
+      '中文',
+      'a'.repeat(TOOL_ARTIFACT_ID_MAX_LENGTH + 1),
+    ];
+    for (const value of invalidIds) {
+      expect(ToolArtifactIdSchema.safeParse(value).success, value).toBe(false);
+    }
+    expect(
+      ToolArtifactParamsSchema.parse({ sessionId: 'sess_1', toolCallId: 'call_1' }),
+    ).toEqual({ sessionId: 'sess_1', toolCallId: 'call_1' });
+    expect(
+      ToolArtifactParamsSchema.safeParse({ sessionId: 'sess_1', toolCallId: '../call_1' }).success,
+    ).toBe(false);
+    expect(
+      ToolArtifactParamsSchema.safeParse({ sessionId: 'sess_1', toolCallId: 'call_1', extra: 1 })
+        .success,
+    ).toBe(false);
+
+    const response = ToolArtifactResponseSchema.parse({
+      sessionId: 'sess_1',
+      toolCallId: 'call_1',
+      content: '完整输出\n',
+      byteLength: 13,
+    });
+    expect(response.content).toBe('完整输出\n');
+    expect(
+      ToolArtifactResponseSchema.safeParse({
+        sessionId: 'sess_1',
+        toolCallId: 'call_1',
+        content: 'x',
+        byteLength: TOOL_ARTIFACT_MAX_BYTES + 1,
+      }).success,
+    ).toBe(false);
+    expect(
+      ToolArtifactResponseSchema.safeParse({
+        sessionId: 'sess_1',
+        toolCallId: 'call_1',
+        content: 'x',
+        byteLength: 1,
+        fullOutputPath: 'C:/secret/artifacts/x.txt',
+      }).success,
+    ).toBe(false);
   });
 
   it('validates memory create and patch payloads', () => {
