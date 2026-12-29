@@ -33,7 +33,7 @@
 | 上下文 | 稳定前缀；只追加历史；状态栏；阈值压缩；前缀指纹；真实 usage 与 cached tokens 采集 |
 | 记忆 | 项目/用户长期记忆（SQLite + FTS5 真源，Markdown 索引/主题文件为只读生成镜像）；候选→校验→对齐→提交；来源与有效期；隔离候选待确认；注入标注“仅供参考” |
 | 审查 | 单文件/多路径/目录/stdin；`--json` findings schema；Markdown 报告；分级退出码；项目级会话审查与逐文件回退 |
-| 配置 | `~/.cra2/models.json` 多供应商（8 预设 + 自定义）；key 明文/环境变量二选一；`CRA2_` 环境变量回退；`config test`；旧 `~/.cra` 导入；无配置首次启动 Web 引导；会话内模型切换 |
+| 配置 | `~/.cra2/models.json` 多供应商（9 个内置预设 + 自定义）；key 明文/环境变量二选一；`CRA2_` 环境变量回退；`config test`；旧 `~/.cra` 导入；无配置首次启动 Web 引导；会话内模型切换 |
 | Web | 会话聊天流式渲染、工具卡片、审批弹窗、diff 预览/回滚、文件浏览、审查面板、会话历史、记忆管理、设置、用量/缓存显示、首次启动引导 |
 | 服务端 | Hono 本地服务；SSE 事件流 + 持久事件日志按 seq 重放；静态前端托管；localhost 安全基线 |
 | CLI | `cra2`（启动服务并打开浏览器）、`cra2 serve`、`cra2 review`、`cra2 config`、`cra2 sessions`、`cra2 eval`、`cra2 uninstall`（薄封装） |
@@ -161,7 +161,7 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
 ### 5.1 配置文件与目录
 
 - 数据目录：`CRA2_HOME` 或 `~/.cra2`（Windows `%USERPROFILE%\.cra2`）。
-- `models.json`（保留原 H1/H2 兼容结构，并吸收 H2 的 thinking 对象）：
+- `models.json`（保留原 H1/H2 兼容结构，并吸收 H2 的 thinking 对象；字段与预设清单详见 `docs/MODELS.md`）：
 
 ```json
 {
@@ -180,7 +180,7 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
 }
 ```
 
-- 校验规则（延续原项目并保持向后兼容）：provider 名非空、不含 `/`、唯一；`base_url` 非空；`models` 非空、模型名非空且不重复；`default` 必须引用存在的供应商+模型；`thinking.levels` 去重非空、`selected` 为 `off` 或在 `levels` 中；模型对象支持可选 `temperature`（覆盖默认值，见 §5.4）；解析优先级 `--model/--provider` > `models.json` default > 环境变量回退。
+- 校验规则（延续原项目并保持向后兼容）：provider 名非空、不含 `/`、唯一；`base_url` 非空；`models` 非空、模型名非空且不重复；`default` 必须引用存在的供应商+模型；`thinking.levels` 去重非空、`selected` 为 `off` 或在 `levels` 中；模型对象支持可选 `temperature`（0–2，覆盖默认值，见 §5.4）以及模型元数据/参数：`context_window`、`max_output_tokens`（正整数，参考值与可选默认输出上限）、`supports_tools`、`supports_vision`（布尔，界面能力标记）；内置预设另提供 `description`、`api_key_url`、`docs_url` 与逐模型参数；解析优先级 `--model/--provider` > `models.json` default > 环境变量回退。
 - `settings.json`：**用户配置的唯一真源**（不设 SQLite `settings` 表）；含 `permissionMode` 默认值、`rounds`（默认/上限，供 H2 兼容）、`memory.enabled`、`compaction` 阈值、`command.timeoutMs` 等。读写均先经 Zod 严格校验（未知字段拒绝）；写入采用临时文件 + 原子替换并保留备份；损坏/非法时回退默认值并报告错误，不静默覆盖。配置模块基于调用方注入的 `appHome`/`env` 解析 `dataDir` 与 `CRA2_*` 并注入其余 core 模块；不读进程环境全局或硬编码 `~/.cra2` 路径。
 - 环境变量（`CRA2_` 前缀，支持回退读取旧 `CRA_` 仅用于导入/过渡）：
   - `CRA2_<PROVIDER>_API_KEY`（预设沿用历史厂商名：`Kimi`→`CRA2_MOONSHOT_API_KEY`、`阿里云百炼`→`CRA2_DASHSCOPE_API_KEY`、`Z.ai`→`CRA2_ZAI_API_KEY`、`BigModel`→`CRA2_ZHIPUAI_API_KEY`；自定义供应商规则同原项目：大写、非字母数字转 `_`、非 ASCII 剥离、空 stem 用哈希短码）；回退链 `CRA2_<P>_API_KEY` → `CRA_<P>_API_KEY` → `SE_CodeAgent`（仅当未显式禁用导入）；
@@ -191,8 +191,8 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
 
 ### 5.2 模型客户端
 
-- `@langchain/openai` 的 `ChatOpenAI` 兼容层，封装为 `createModel(resolved)`：`temperature` 仅对非推理模型默认 `0.2`（推理/思考模型按供应商能力省略或覆盖，并允许模型级 `temperature?`，见 §5.4；以锁定版 `ChatOpenAI` 行为为准，用假 HTTP 测试验证）；`timeout=60s`、`max_retries=3`（SDK 建连期重试）、`stream_usage=true`；`thinking` 挡位映射沿用下表（§5.4 与旧项目 `thinking.py` 的语义兼容；经 LangChain 的 `modelKwargs` 作为请求体顶层字段发送——JS OpenAI SDK 没有 Python SDK `extra_body` 的合并语义，线上请求体直接携带 `thinking`/`reasoning_effort`/`enable_thinking`/`thinking_budget` 等顶层字段）：`off/disabled` → `thinking.type="disabled"`；`none` → `reasoning_effort="none"`；`on` → `thinking.type="enabled"`；`minimal/low/medium/high` → `reasoning_effort=<level>`；`max` → effort high + thinking enabled；`enabled`/`enable-off` → `enable_thinking`；`budget:<n>` → `thinking_budget`；未知档位按 `{name: true}` 顶层字段透传，但与请求保留字段（如 `model`/`messages`/`temperature`/`tools` 等）冲突时抛出 `ThinkingLevelError` 拒绝）。
-- 供应商预设沿用原 8 家（DeepSeek、Kimi、OpenAI、阿里云百炼、Z.ai Coding、Z.ai API、BigModel Coding、BigModel API）+ 自定义；具体 base_url、预填模型与各供应商可关闭思考通道的说明见 §5.4；预设可改，`config test` 兜底。
+- `@langchain/openai` 的 `ChatOpenAI` 兼容层，封装为 `createModel(resolved)`：`temperature` 仅对非推理模型默认 `0.2`（推理/思考模型按供应商能力省略或覆盖，并允许模型级 `temperature?`，见 §5.4；以锁定版 `ChatOpenAI` 行为为准，用假 HTTP 测试验证）；配置了 `max_output_tokens`（模型条目或预设）时作为默认 `max_tokens` 上限传给客户端（`probe` 坚持自检策略：非推理模型 `max_tokens=1`、推理模型省略，不继承预设上限）；`timeout=60s`、`max_retries=3`（SDK 建连期重试）、`stream_usage=true`；`thinking` 挡位映射沿用下表（§5.4 与旧项目 `thinking.py` 的语义兼容；经 LangChain 的 `modelKwargs` 作为请求体顶层字段发送——JS OpenAI SDK 没有 Python SDK `extra_body` 的合并语义，线上请求体直接携带 `thinking`/`reasoning_effort`/`enable_thinking`/`thinking_budget` 等顶层字段）：`off/disabled` → `thinking.type="disabled"`；`none` → `reasoning_effort="none"`；`on` → `thinking.type="enabled"`；`minimal/low/medium/high` → `reasoning_effort=<level>`；`max` → effort high + thinking enabled；`enabled`/`enable-off` → `enable_thinking`；`budget:<n>` → `thinking_budget`；未知档位按 `{name: true}` 顶层字段透传，但与请求保留字段（如 `model`/`messages`/`temperature`/`tools` 等）冲突时抛出 `ThinkingLevelError` 拒绝）。
+- 供应商预设 9 个：原 8 家（DeepSeek、Kimi、OpenAI、阿里云百炼、Z.ai Coding、Z.ai API、BigModel Coding、BigModel API）+ OpenRouter 聚合（`openrouter`）+ 自定义；具体 base_url、经典模型参数与各供应商可关闭思考通道的说明见 §5.4 与 `docs/MODELS.md`；预设可改，`config test` 兜底。
 - 错误翻译：401/403 快速失败并给出 key 排查指引；429/5xx/网络超时按 SDK 重试；流式中途断开不重试；异常统一转 `LLMError`（`code/message/retryable`），不向 UI 泄露密钥；错误文本中的 `sk-` 等 token 掩码。
 
 ### 5.3 Usage 与缓存
@@ -212,22 +212,24 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
 
 ### 5.4 供应商预设与思考挡位（v1）
 
-> 核对日期：**2026-10-02 核对，实现前复核**官方文档与锁定版 `ChatOpenAI` 行为；本表用于预填与 UI 提示，所有字段可修改，不硬编码为不可改规则。
+> 核对日期：**2026-12-29 复核**（DeepSeek `/models` 与 ZCode 内置供应商/模型目录快照，另参考旧版 `code-review-agent` 预设；详见 `docs/MODELS.md`）；本表用于预填与 UI 提示，所有字段可修改，不硬编码为不可改规则。
 
-| 预设 | 默认 base_url | 预填模型（示例，可改） | 思考挡位与关闭通道说明 |
-|------|---------------|------------------------|--------------------------|
-| DeepSeek | `https://api.deepseek.com` | `deepseek-flash`、`deepseek-v4-pro` | 支持关闭：`off/disabled` → 请求体顶层 `thinking.type="disabled"`（经 `modelKwargs` 发送） |
-| Kimi | `https://api.moonshot.cn/v1` | `kimi-k2.6`、`kimi-k3` | `k2.6` 支持关闭（`off` 映射到供应商思考关闭参数，实现前复核）；`k3` 无关闭通道（always-on，UI 标注不可关） |
-| OpenAI | `https://api.openai.com/v1` | `gpt-5` 及 o 系列（按官方清单） | 支持 `none` 的推理模型：`reasoning_effort="none"`；不支持或非推理模型不传该参数（按模型能力标注） |
-| 阿里云百炼 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3-max` 等 qwen 系列 | 支持关闭：`enable_thinking=false`（对应 `off`/`enable-off`） |
-| Z.ai Coding | `https://api.z.ai/api/coding/paas/v4` | GLM Coding 系列 | always-on：无关闭通道（UI 标注思考不可关） |
-| Z.ai API | `https://api.z.ai/api/paas/v4` | GLM 系列 | always-on：无关闭通道（UI 标注思考不可关） |
-| BigModel Coding | `https://open.bigmodel.cn/api/coding/paas/v4` | GLM Coding 系列 | always-on：无关闭通道（UI 标注思考不可关） |
-| BigModel API | `https://open.bigmodel.cn/api/paas/v4` | GLM 系列 | always-on：无关闭通道（UI 标注思考不可关） |
+| 预设（id） | 默认 base_url | 预填经典模型（示例，可改） | 思考挡位与关闭通道说明 |
+|------------|---------------|------------------------------|--------------------------|
+| DeepSeek（`deepseek`） | `https://api.deepseek.com` | `deepseek-flash`、`deepseek-v4-pro` | 支持关闭：`off/disabled` → 请求体顶层 `thinking.type="disabled"`（经 `modelKwargs` 发送）；`none/low/high/max` |
+| Kimi（`kimi`） | `https://api.moonshot.cn/v1` | `kimi-k3`、`kimi-k2.6` | `k2.6` 支持关闭（`off/on`）；`k3` 无关闭通道（always-on，`low/high/max`，UI 标注不可关） |
+| OpenAI（`openai`） | `https://api.openai.com/v1` | `gpt-6-astra`、`gpt-6-luna`、`gpt-5`、`o3`、`o4-mini` | 支持 `none` 的推理模型：`reasoning_effort="none"`；o 系列不预填 `none`（按模型能力标注） |
+| 阿里云百炼（`dashscope`） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3.8-max`、`qwen3.8-flash`、`qwen3-max`、`qwen-plus`、`qwen-flash` | 支持关闭：`enable_thinking=false`（对应 `off`/`enable-off`） |
+| Z.ai Coding（`zai-coding`） | `https://api.z.ai/api/coding/paas/v4` | `glm-5.3`、`glm-5.3-flash` | always-on：无关闭通道（UI 标注思考不可关） |
+| Z.ai API（`zai-api`） | `https://api.z.ai/api/paas/v4` | `glm-5.3`、`glm-5.3-flash` | always-on：无关闭通道（UI 标注思考不可关） |
+| BigModel Coding（`bigmodel-coding`） | `https://open.bigmodel.cn/api/coding/paas/v4` | `glm-5.3`、`glm-5.3-flash` | always-on：无关闭通道（UI 标注思考不可关） |
+| BigModel API（`bigmodel-api`） | `https://open.bigmodel.cn/api/paas/v4` | `glm-5.3`、`glm-5.3-flash` | always-on：无关闭通道（UI 标注思考不可关） |
+| OpenRouter（`openrouter`） | `https://openrouter.ai/api/v1` | `openai/gpt-6-astra`、`anthropic/claude-sonnet-5.5`、`anthropic/claude-haiku-5.5`、`deepseek/deepseek-v4-pro`、`deepseek/deepseek-v4.1-flash`、`moonshotai/kimi-k3`、`z-ai/glm-5.3`、`z-ai/glm-5.3-flash`、`x-ai/grok-4.7` | 聚合多家经典模型；按模型预填 `low/medium/high/max`（DeepSeek/GLM/Kimi 为 `low/high/max`） |
 | 自定义 | 用户填写 | 用户填写 | 默认走 §5.2 通用映射；模型对象可声明 `thinking` 挡位与可选 `temperature` |
 
+- **模型参数元数据（v1 增强）**：每个预设模型可携带 `context_window`、`max_output_tokens`、`supports_tools`、`supports_vision`，供应商预设可携带 `description`、`api_key_url`、`docs_url`；Web 引导页与设置页“预设模型库”展示并允许逐项编辑；字段语义与 ZCode 配置口径对应见 `docs/MODELS.md`。`context_window`/`supports_*` 仅作展示与参考，不改变全局上下文预算或文件工具对图片的拒绝；`max_output_tokens` 作为默认 `max_tokens` 上限（§5.2，探测请求不继承）。
 - **Temperature 规则**：默认 `0.2` 仅用于非推理模型；推理/思考模型按供应商能力省略或覆盖该参数，并支持模型对象上的 `temperature?`（显式设置优先）。不得对不支持 `temperature` 的推理模型强塞该字段。
-- **验证要求**：用假 HTTP/`ScriptedChatModel` 检查发送的请求体（`temperature`、顶层 `thinking`/`reasoning_effort`/`enable_thinking` 等）与响应 usage 解析；不真实联网。
+- **验证要求**：用假 HTTP/`ScriptedChatModel` 检查发送的请求体（`temperature`、`max_tokens`、顶层 `thinking`/`reasoning_effort`/`enable_thinking` 等）与响应 usage 解析；不真实联网。预设与元数据由单测锁定（协议校验、core 预设解析、Web 模型草稿转换/设置页 e2e）。
 
 ## 6. 工具系统
 
@@ -694,7 +696,7 @@ interface EphemeralEvent<T = unknown> {
 ## 13. Web 界面
 
 - 布局：左侧（工作区切换、会话列表/搜索、新建会话、审查入口、设置、帮助）；主区（对话/审查/文件视图）；右侧面板（计划 TODO、工具时间线、变更文件/diff、用量与缓存命中、上下文 epoch/压缩信息；v1 固定展开，无可折叠控制）。
-- **首次启动引导（onboarding）**：无配置时 `GET /api/bootstrap` 返回 `needsOnboarding`，Web 自动进入向导：选择预设供应商 → 输入 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型 → 可选连通测试 → 完成并进入会话。
+- **首次启动引导（onboarding）**：无配置时 `GET /api/bootstrap` 返回 `needsOnboarding`，Web 自动进入向导：选择预设供应商（预览该预设的 Base URL、经典模型与参数/API Key 获取链接）→ 输入 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型（展示上下文窗口/最大输出/工具/图像/思考挡位等参数摘要）→ 可选连通测试 → 完成并进入会话。
 - 对话：流式 Markdown（安全渲染、代码块带语言类名与行号；v1 未做语法高亮与 `文件:行号` 点击跳转）；工具卡片（工具名、参数摘要、状态、耗时、结果截断预览；完整输出落盘 artifacts，Web 暂未提供下载入口）；过程叙述与最终回答视觉分层；错误可读。
 - 模型切换：对话顶部/侧栏模型选择器，切换调用 `PATCH /api/sessions/:id`（保留历史、显示 `session.model_changed`、按当前全局预算重估并在需要时提示压缩）；不等同于新建会话。
 - 审批弹窗：**目的**（`purpose`）、命令/操作、风险原因（含 low/medium/high）、cwd、diff/文件预览、`本次允许` / `本会话允许同类` / `拒绝并说明`；多个 pending 队列；刷新/重连恢复；键盘可达；凭证值仅掩码展示。
@@ -703,7 +705,7 @@ interface EphemeralEvent<T = unknown> {
 - 审查页：输入路径/粘贴代码/选目录；默认静态审查（可显式开启执行）；结果显示为按文件/严重级别过滤的 findings 列表；查看同一结构化结果的 Markdown/JSON 导出；一键进入修复会话。
 - 文件页：树浏览 + 只读查看（含编码/行号提示）+ 变更对比。
 - 记忆页：项目/用户记忆分组，默认选中第一个工作区（`scope=all` + 该项目 `projectId`，同时展示用户记忆与项目记忆；可切换工作区，清空项目筛选时仅显示用户记忆）；搜索（FTS5）、查看来源/证据/有效期/状态、编辑/删除/新增；隔离候选（quarantined）高亮待确认；页头说明 SQLite+FTS5 真源与 Markdown 只读镜像，搜索结果显示检索模式（FTS/LIKE）、命中数、token 与省略数（v1 未提供镜像状态查询）。
-- 设置：供应商/模型/思考挡位、模型级 temperature、key 存储（明文/环境变量，key 仅掩码）、默认权限、上下文阈值、命令超时、数据目录说明、导入旧 `~/.cra` 配置；写入前校验并提示结果。设置保存按与初始快照的差异生成稀疏 patch，仅写入显式改动字段——不会把 schema 默认 `command.timeoutMs` 等落盘，从而保持 `CRA2_EXEC_TIMEOUT` 等环境变量回退有效。
+- 设置：供应商预设模型库（一键添加/重置预设供应商与其经典模型参数）、结构化模型编辑器（模型名称、思考挡位 selected/levels、temperature、上下文窗口、最大输出、工具/图像能力；可增删模型）、供应商/模型/思考挡位、key 存储（明文/环境变量，key 仅掩码）、默认权限、上下文阈值、命令超时、数据目录说明、导入旧 `~/.cra` 配置；写入前校验并提示结果。设置保存按与初始快照的差异生成稀疏 patch，仅写入显式改动字段——不会把 schema 默认 `command.timeoutMs` 等落盘，从而保持 `CRA2_EXEC_TIMEOUT` 等环境变量回退有效。
 - 用量：会话/运行 token、缓存命中率、调用次数、耗时、逐调用指纹与 epoch；按模型拆分。
 - 帮助（原 `/help`）：快捷键、工具清单、权限模式与审批说明、会话/导出/撤销操作。
 - 视觉：简洁的桌面工具风格（侧栏 + 内容区），浅/深色至少可用一套；中文界面；响应式最小 1280×800。
@@ -792,7 +794,7 @@ interface EphemeralEvent<T = unknown> {
 | 里程碑 | 内容 | 验收 |
 |--------|------|------|
 | M0 | 脚手架：pnpm workspace、TS/ESLint/Vitest 配置、packages 空壳、protocol 核心 schema（事件/审批/配置/工具 DTO）、基础测试与文档检查 | `pnpm -r typecheck && pnpm -r test` 全绿；协议 schema 测试；无真实网络 |
-| M1 | 配置与 LLM：models.json/settings.json（配置真源与校验）、8 预设 + 自定义（§5.4）、thinking/temperature、env、key 存储与 env-vars.json、probe API（core 暴露，CLI 接线在 M6）、错误翻译、usage/cached tokens 解析；protocol 补充 `permission.mode_changed`/`session.model_changed`/onboarding DTO | 配置/LLM 单测；假 HTTP 验证 temperature/thinking 请求体与流式 usage；probe API |
+| M1 | 配置与 LLM：models.json/settings.json（配置真源与校验）、内置预设（§5.4，现 9 个）+ 自定义、thinking/temperature、env、key 存储与 env-vars.json、probe API（core 暴露，CLI 接线在 M6）、错误翻译、usage/cached tokens 解析；protocol 补充 `permission.mode_changed`/`session.model_changed`/onboarding DTO | 配置/LLM 单测；假 HTTP 验证 temperature/thinking 请求体与流式 usage；probe API |
 | M2 | 工具引擎与权限 **+ SQLite 基础层**：workspace 安全、编码/EOL、read/write/edit_file（v1 归一化契约）/apply_patch（journaled 提交 + 回滚 + 启动恢复）、glob/grep、run_command（超时优先级）、风险分类（构建/测试 medium）、权限引擎；SQLite 打开/WAL/migrations、workspaces、approvals 表与 `ApprovalStore` 持久化适配器、`file_snapshots` 快照/恢复（write/edit/apply_patch）、`patch_journal` 恢复 | 工具/权限/命令/编码/进程终止/匹配归一化测试；apply_patch 部分失败回滚与恢复；SQLite 迁移/单写者 seq；Windows 集成测试 |
 | M3 | 上下文与记忆 **+ 会话存储**：扩展 SQLite schema（sessions/messages/turns/runs/events/call_usage/memories+FTS trigram/memory_events/context_snapshots）、ContextManager（固定前缀、尾部注入持久化、epoch、双指纹、压缩、仅存字节重建）、MemoryService（SQLite 真源、只读 Markdown 镜像、隔离候选、FTS5 中文 + LIKE 回退、pinned/recall）、SessionStore 会话管理与 undo/导出逻辑 | 上下文布局/压缩/epoch/缓存与指纹测试；记忆写入/冲突/隔离/软删除/召回/脱敏/镜像重建测试；会话 CRUD/undo/导出 |
 | M4 | Agent 运行时与审查：TaskRuntime + SessionAgent 包装、createAgent 封装、middleware 护栏（含 max_rounds_finalize 收尾例外）、事件流（durable/ephemeral）、取消/undo/回滚、ReviewRunner（三种形态、默认静态/`--allow-exec`/`--per-file`、headless 拒绝语义、单一 ReviewResult、报告与退出码）、`reviews` 表与迁移 | 假模型端到端（多轮/工具/审批/取消/回滚/达限收尾/前缀事件）；审查 golden 测试与 headless 权限拒绝 |
