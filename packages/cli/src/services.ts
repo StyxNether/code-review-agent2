@@ -5,9 +5,19 @@ import {
   type ConfigService,
   type EnvVarWriterPort,
 } from '@cra2/core';
+import { getRunningServer, type ServerLock } from '@cra2/server';
 import type { CliDeps } from './deps.js';
 import { createOsEnvWriter } from './env-writer.js';
 import type { CliIo } from './io.js';
+
+/**
+ * Returns the live server lock for the data root, or undefined when no
+ * `cra2 serve` process is running. Shared by CLI commands that open storage so
+ * they can skip startup recovery while a server owns the database (Design §11.2).
+ */
+export function activeServer(appHome: string): ServerLock | undefined {
+  return getRunningServer(appHome);
+}
 
 /** Resolves the injected OS env writer, falling back to the platform implementation. */
 export function envWriterFor(io: CliIo, deps: CliDeps): EnvVarWriterPort {

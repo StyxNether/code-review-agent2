@@ -43,6 +43,8 @@ export interface CoreOptions {
   fetch?: typeof fetch;
   /** Optional OS-level env persistence hooks for env-stored API keys (server/CLI). */
   envWriter?: EnvVarWriterPort;
+  /** Run startup recovery when opening storage (default true; CLI passes false while a server is live). */
+  recoverOnOpen?: boolean;
 }
 
 export type PermissionEngineFactory = (
@@ -110,7 +112,11 @@ export async function createCore(options: CoreOptions): Promise<CoreRuntime> {
     clock,
   });
   const dataDir = config.paths.dataDir;
-  const storage = createStorage({ dataDir, clock });
+  const storage = createStorage({
+    dataDir,
+    clock,
+    ...(options.recoverOnOpen !== undefined ? { recoverOnOpen: options.recoverOnOpen } : {}),
+  });
   const registry = createToolRegistry(createBuiltinTools());
   const executor = createToolExecutor();
   const memoryStore = createMemoryStore(storage.database);

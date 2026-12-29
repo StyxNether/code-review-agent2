@@ -40,6 +40,50 @@ async function seedSessions(home: string): Promise<{ activeId: string; archivedI
   }
 }
 
+async function seedLiveRun(home: string): Promise<{
+  sessionId: string;
+  runId: string;
+  turnId: string;
+  approvalId: string;
+}> {
+  const storage = createStorage({ dataDir: home, recoverOnOpen: false });
+  try {
+    const session = await storage.sessions.createSession({
+      title: '活动会话',
+      modelRef: 'Mock/test-model',
+      permissionMode: 'auto',
+    });
+    const run = await storage.sessions.createRun({
+      sessionId: session.id,
+      kind: 'chat',
+      model: 'Mock/test-model',
+      permissionMode: 'auto',
+    });
+    const turn = await storage.sessions.createTurn({
+      sessionId: session.id,
+      runId: run.id,
+      status: 'running',
+    });
+    const approval = storage.approvals.create({
+      id: 'appr-live-1',
+      sessionId: session.id,
+      runId: run.id,
+      toolCallId: 'call-live-1',
+      tool: 'run_command',
+      args: { command: 'pnpm test' },
+      purpose: '跑测试',
+      command: 'pnpm test',
+      risk: { level: 'medium', reasons: ['执行仓库代码'] },
+      status: 'pending',
+      createdAt: '2026-12-29T10:00:00.000Z',
+      timeoutMs: 3_600_000_000,
+    });
+    return { sessionId: session.id, runId: run.id, turnId: turn.id, approvalId: approval.id };
+  } finally {
+    storage.close();
+  }
+}
+
 describe('cra2 sessions commands', () => {
   it('lists sessions (excluding archived by default) and supports --all/--json', async () => {
     const ctx = createCliTestContext();
@@ -141,5 +185,49 @@ describe('cra2 sessions commands', () => {
     }
     const io = new FakeCliIo({ env: ctx.env, cwd: ctx.workspace });
     expect(await runCli(['sessions', 'show', activeId], io)).toBe(0);
+  });
+
+  it('does not run startup recovery while a server lock is held, and recovers without one', async () => {
+    const ctx = createCliTestContext();
+    const seeded = await seedLiveRun(ctx.home);
+    const lock = acquireServerLock({ appHome: ctx.home, host: '127.0.0.1', port: 43212 });
+    try {
+      const listIo = new FakeCliIo({ env: ctx.env, cwd: ctx.workspace });
+      expect(await runCli(['sessions', 'list', '--json'], listIo)).toBe(0);
+      const showIo = new FakeCliIo({ env: ctx.env, cwd: ctx.workspace });
+      expect(await runCli(['sessions', 'show', seeded.sessionId], showIo)).toBe(0);
+      const exportIo = new FakeCliIo({ env: ctx.env, cwd: ctx.workspace });
+      expect(await runCli(['sessions', 'export', seeded.sessionId], exportIo)).toBe(0);
+
+      const inspect = createStorage({ dataDir: ctx.home, recoverOnOpen: false });
+      try {
+        expect(inspect.sessions.getRun(seeded.runId)?.status).toBe('running');
+        expect(inspect.sessions.getTurn(seeded.turnId)?.status).toBe('running');
+        expect(inspect.approvals.get(seeded.approvalId)?.status).toBe('pending');
+        expect(
+          inspect.sessions.listEvents(seeded.sessionId).some((event) => event.type === 'run.failed'),
+        ).toBe(false);
+      } finally {
+        inspect.close();
+      }
+
+      const deleteIo = new FakeCliIo({ env: ctx.env, cwd: ctx.workspace, isTTY: false });
+      expect(await runCli(['sessions', 'delete', seeded.sessionId, '--yes'], deleteIo)).toBe(2);
+      expect(deleteIo.stderrText).toContain('服务正在运行');
+    } finally {
+      lock.release();
+    }
+
+    // Without a live server, the next CLI open still performs startup recovery.
+    const recoverIo = new FakeCliIo({ env: ctx.env, cwd: ctx.workspace });
+    expect(await runCli(['sessions', 'list'], recoverIo)).toBe(0);
+    const after = createStorage({ dataDir: ctx.home, recoverOnOpen: false });
+    try {
+      expect(after.sessions.getRun(seeded.runId)?.status).toBe('interrupted');
+      expect(after.sessions.getTurn(seeded.turnId)?.status).toBe('failed');
+      expect(after.approvals.get(seeded.approvalId)?.status).toBe('cancelled');
+    } finally {
+      after.close();
+    }
   });
 });

@@ -573,7 +573,7 @@ interface MemoryEntry {
 
 - 新建/选择 workspace；会话标题可自动生成/重命名；会话列表/搜索/归档/删除（删除级联清理并确认）。
 - 模型切换：`PATCH /api/sessions/:id` 接受 `modelRef`，**保留历史**，发 `session.model_changed` 事件，并按新模型的上下文能力重估上下文预算（必要时在下一次调用前触发压缩），不重写旧消息。
-- 自动保留：每次消息/事件写入即持久化；进程重启后可恢复未完成 run（标记 `interrupted`，不自动重发请求）；pending approvals 按过期/取消处理（不自动放行）。
+- 自动保留：每次消息/事件写入即持久化；进程重启后可恢复未完成 run（标记 `interrupted`，不自动重发请求）；pending approvals 按过期/取消处理（不自动放行）。服务运行期间（数据目录存在存活 `server.lock`）CLI 只读命令（`cra2 sessions`、`cra2 review`）不会执行启动恢复，避免破坏活动 run 与待审批；无存活服务时 CLI 打开存储仍正常执行恢复（见 §14）。
 - Undo：作废上一个 turn（逻辑提示词视图跳过该 turn 消息 + 追加 `turn.undone` 事件）；若逻辑前缀变化则发 `cache.prefix_changed`（`reason='undo'`）；该 turn 的文件变更按 `file_snapshots` 恢复（需确认）；不物理删除历史与事件。
 - 导出：`GET /api/sessions/:id/export?format=md|json` 与 Web 导出（含工具摘要、用量、findings）；导入仅支持本应用导出格式（可选）。
 - 清理/保留策略：会话、消息与事件持久保存在数据目录；用户可通过 Web 或 `cra2 sessions delete` 删除会话；`cra2 uninstall` 清理整个数据目录（§14.1）；v1 不实现按数量/容量的自动淘汰。
@@ -722,6 +722,7 @@ interface EphemeralEvent<T = unknown> {
 | `cra2 uninstall` | 分级确认卸载（见 §14.1） |
 | `cra2 --version` / `--help` | 版本/帮助 |
 
+- 服务并发语义：检测到存活服务锁（`server.lock`）时，`cra2 sessions list/show/export` 与 `cra2 review` 以 `recoverOnOpen:false` 打开存储，不执行启动恢复（不把活动 run 标为 `interrupted`、不取消 pending 审批）；`cra2 sessions delete` 在服务运行期间仍拒绝执行。无服务时启动恢复照常执行。
 - CLI 不直接 import server/web 内部实现（可启动 server 通过子进程或调用 server 导出函数）；核心逻辑全在 core；`cra2 review` 不依赖浏览器与前端。CLI 通过可注入 I/O、env writer、`startServer`、模型工厂与 probe 实现无网络可测试。
 - M1 在 core 暴露配置 probe API（含假 HTTP 测试）；M6 完成 CLI 接线（`cra2 config test` 直接调用 core `probe`）。
 - 环境变量 `CRA2_HOME` 覆盖数据目录（测试隔离）；所有输出 UTF-8（Windows 控制台配置）。

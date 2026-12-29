@@ -8,12 +8,16 @@ import {
   type SessionRecord,
 } from '@cra2/core';
 import type { UsageSummary } from '@cra2/protocol';
-import { getRunningServer } from '@cra2/server';
 import { flagSet, optionValue, parseCommandArgs } from '../args.js';
 import type { CliDeps } from '../deps.js';
 import { CliError, CliUsageError } from '../errors.js';
 import type { CliIo } from '../io.js';
-import { createCliConfig, formatErrorMessage, warnInvalidSettings } from '../services.js';
+import {
+  activeServer,
+  createCliConfig,
+  formatErrorMessage,
+  warnInvalidSettings,
+} from '../services.js';
 
 export const SESSIONS_HELP = `用法：cra2 sessions [子命令]
 
@@ -36,8 +40,12 @@ interface SessionCliResources {
 
 function openSessions(io: CliIo, deps: CliDeps): SessionCliResources {
   const config = createCliConfig(io, deps);
+  // Never run startup recovery against a database owned by a live server:
+  // it would mark active runs interrupted and cancel pending approvals.
+  const serverRunning = activeServer(config.paths.appHome) !== undefined;
   const storage = createStorage({
     dataDir: config.paths.dataDir,
+    ...(serverRunning ? { recoverOnOpen: false } : {}),
     ...(deps.clock !== undefined ? { clock: deps.clock } : {}),
   });
   try {
@@ -296,7 +304,7 @@ export async function runSessions(
       io.stderr(`错误：会话不存在：${id}\n`);
       return 1;
     }
-    const running = getRunningServer(resources.appHome);
+    const running = activeServer(resources.appHome);
     if (running !== undefined) {
       io.stderr(
         `错误：检测到 cra2 服务正在运行（pid ${String(running.pid)}，端口 ${String(running.port)}）；请先停止服务或通过 Web 删除会话。\n`,

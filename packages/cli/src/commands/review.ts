@@ -14,6 +14,7 @@ import type { CliDeps } from '../deps.js';
 import { CliError, CliUsageError } from '../errors.js';
 import type { CliIo } from '../io.js';
 import {
+  activeServer,
   configGuidance,
   createCliConfig,
   formatErrorMessage,
@@ -126,9 +127,12 @@ export async function runReview(
     return 2;
   }
 
+  // Skip startup recovery when a live server owns the database (Design §11.2).
+  const serverRunning = activeServer(config.paths.appHome) !== undefined;
   const core = await createCore({
     appHome: config.paths.appHome,
     env: io.env,
+    ...(serverRunning ? { recoverOnOpen: false } : {}),
     ...(deps.clock !== undefined ? { clock: deps.clock } : {}),
   });
   try {

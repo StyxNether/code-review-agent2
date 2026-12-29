@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { createCore } from '../src/index.js';
+import { createCore, createStorage } from '../src/index.js';
 import type {
   ContextBuilder,
   CoreRuntime,
@@ -45,5 +45,40 @@ describe('CoreRuntimePort v1 contract (Design §19.1)', () => {
       'stop' | 'max_rounds' | 'cancelled' | 'error'
     >();
     expect(typeof createCore).toBe('function');
+  });
+
+  it('passes recoverOnOpen through createCore to storage opening', async () => {
+    const appHome = makeTempDir('contracts-recover');
+    const first = createStorage({ dataDir: appHome, recoverOnOpen: false });
+    let sessionId = '';
+    let runId = '';
+    try {
+      const session = await first.sessions.createSession({ modelRef: 'P/m', permissionMode: 'auto' });
+      sessionId = session.id;
+      const run = await first.sessions.createRun({
+        sessionId,
+        kind: 'chat',
+        model: 'P/m',
+        permissionMode: 'auto',
+      });
+      runId = run.id;
+    } finally {
+      first.close();
+    }
+
+    const withoutRecovery = await createCore({ appHome, env: {}, recoverOnOpen: false });
+    try {
+      expect(withoutRecovery.storage.current.sessions.getRun(runId)?.status).toBe('running');
+      expect(withoutRecovery.storage.current.sessionRecovery.interruptedRuns).toEqual([]);
+    } finally {
+      await withoutRecovery.close();
+    }
+
+    const withRecovery = await createCore({ appHome, env: {} });
+    try {
+      expect(withRecovery.storage.current.sessions.getRun(runId)?.status).toBe('interrupted');
+    } finally {
+      await withRecovery.close();
+    }
   });
 });

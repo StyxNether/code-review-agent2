@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { createStorage } from '@cra2/core';
+import { acquireServerLock } from '@cra2/server';
 import { runCli } from '../src/index.js';
 import { EvalScriptedModel } from '../src/eval/scripted-model.js';
 import { createCliTestContext, FakeCliIo, writeTestModels, writeWorkspaceFile } from './helpers.js';
@@ -186,5 +188,76 @@ describe('cra2 review command', () => {
     expect(code).toBe(2);
     expect(missing.stderrText).toContain('路径不存在');
     expect(existsSync(path.join(ctx.workspace, 'missing.py'))).toBe(false);
+  });
+
+  it('does not run startup recovery while a server lock is held', async () => {
+    const ctx = createCliTestContext();
+    writeTestModels(ctx.home);
+    writeWorkspaceFile(ctx.workspace, 'buggy.py', 'print(1)\n');
+    const storage = createStorage({ dataDir: ctx.home, recoverOnOpen: false });
+    let sessionId = '';
+    let runId = '';
+    let turnId = '';
+    const approvalId = 'appr-review-live';
+    try {
+      const session = await storage.sessions.createSession({
+        title: '活动会话',
+        modelRef: 'Mock/test-model',
+        permissionMode: 'auto',
+      });
+      sessionId = session.id;
+      const run = await storage.sessions.createRun({
+        sessionId,
+        kind: 'chat',
+        model: 'Mock/test-model',
+        permissionMode: 'auto',
+      });
+      runId = run.id;
+      const turn = await storage.sessions.createTurn({ sessionId, runId, status: 'running' });
+      turnId = turn.id;
+      storage.approvals.create({
+        id: approvalId,
+        sessionId,
+        runId,
+        toolCallId: 'call-review-live',
+        tool: 'run_command',
+        args: { command: 'pnpm test' },
+        purpose: '跑测试',
+        command: 'pnpm test',
+        risk: { level: 'medium', reasons: ['执行仓库代码'] },
+        status: 'pending',
+        createdAt: '2026-12-29T10:00:00.000Z',
+        timeoutMs: 3_600_000_000,
+      });
+    } finally {
+      storage.close();
+    }
+
+    const lock = acquireServerLock({ appHome: ctx.home, host: '127.0.0.1', port: 43213 });
+    try {
+      const model = new EvalScriptedModel([
+        {
+          content: reviewJson('buggy.py', null),
+          usage: { inputTokens: 100, outputTokens: 20 },
+        },
+      ]);
+      const io = new FakeCliIo({ env: ctx.env, cwd: ctx.workspace });
+      const code = await runCli(['review', 'buggy.py', '--json'], io, { createModel: () => model });
+      expect(code).toBe(0);
+
+      const inspect = createStorage({ dataDir: ctx.home, recoverOnOpen: false });
+      try {
+        expect(inspect.sessions.getRun(runId)?.status).toBe('running');
+        expect(inspect.sessions.getTurn(turnId)?.status).toBe('running');
+        expect(inspect.approvals.get(approvalId)?.status).toBe('pending');
+        expect(inspect.sessions.listEvents(sessionId).some((event) => event.type === 'run.failed')).toBe(
+          false,
+        );
+      } finally {
+        inspect.close();
+      }
+    } finally {
+      lock.release();
+    }
   });
 });
