@@ -226,6 +226,25 @@ export const MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_memory_events_memory ON memory_events(memory_id, created_at)`,
     ],
   },
+  {
+    version: 3,
+    name: 'm4_reviews',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS reviews (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        workspace_id TEXT,
+        kind TEXT NOT NULL,
+        target_json TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        report_path TEXT,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_reviews_run_id ON reviews(run_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_reviews_session ON reviews(session_id)`,
+    ],
+  },
 ];
 
 export interface MigrationResult {

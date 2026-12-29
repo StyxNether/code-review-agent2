@@ -61,15 +61,16 @@ describe('SQLite storage foundation', () => {
           'memories',
           'memories_fts',
           'memory_events',
+          'reviews',
         ]),
       );
       expect(names).not.toContain('settings');
       const migrations = sqlite
         .prepare('SELECT version FROM schema_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(migrations.map((row) => row.version)).toEqual([1, 2]);
-      expect(storage.database.migrationResult.appliedVersions).toEqual([1, 2]);
-      expect(storage.database.migrationResult.currentVersion).toBe(2);
+      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3]);
+      expect(storage.database.migrationResult.appliedVersions).toEqual([1, 2, 3]);
+      expect(storage.database.migrationResult.currentVersion).toBe(3);
     } finally {
       storage.close();
     }
@@ -82,7 +83,7 @@ describe('SQLite storage foundation', () => {
     const second = openStorageDatabase({ dataDir });
     try {
       expect(second.migrationResult.appliedVersions).toEqual([]);
-      expect(second.migrationResult.currentVersion).toBe(2);
+      expect(second.migrationResult.currentVersion).toBe(3);
     } finally {
       second.close();
     }
@@ -103,7 +104,7 @@ describe('SQLite storage foundation', () => {
       const row = database.sqlite.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as {
         v: number;
       };
-      expect(row.v).toBe(2);
+      expect(row.v).toBe(3);
     } finally {
       database.close();
     }

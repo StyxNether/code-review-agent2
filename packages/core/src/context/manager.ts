@@ -38,6 +38,8 @@ export interface PrepareCallInput {
   systemPrompt?: string;
   tools?: readonly ContextToolDefinition[];
   mode?: 'normal' | 'max_rounds_finalize';
+  /** In-memory content overrides for specific message ids (e.g. credential reads). */
+  contentOverrides?: ReadonlyMap<string, string>;
 }
 
 export interface PreparedCall {
@@ -74,6 +76,10 @@ export interface ContextManager {
   compact(sessionId: string, options?: { summarizer?: ContextSummarizer; aggressive?: boolean }): Promise<CompactionResult>;
   compactForOverflow(sessionId: string, options?: { summarizer?: ContextSummarizer }): Promise<CompactionResult>;
   recordUndoPrefixChange(sessionId: string): Promise<{ prefixChanged: boolean; event?: EventRecord; epoch: number }>;
+  /** Replace the live notification callback for emitted durable events. */
+  setEventSink(listener?: (event: EventRecord) => void): void;
+  /** Add a live listener for emitted durable events; returns an unsubscribe function. */
+  addEventSink(listener: (event: EventRecord) => void): () => void;
 }
 
 interface StoredStaticInfo {
@@ -157,9 +163,15 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
   const compactionThreshold = options.compactionThreshold ?? 0.8;
   const summaryMaxTokens = options.summaryMaxTokens ?? 4000;
 
+  const eventListeners = new Set<(event: EventRecord) => void>();
+  if (options.onEvent !== undefined) {
+    eventListeners.add(options.onEvent);
+  }
   function emit(event: EventRecord | undefined): void {
     if (event !== undefined) {
-      options.onEvent?.(event);
+      for (const listener of [...eventListeners]) {
+        listener(event);
+      }
     }
   }
 
@@ -276,7 +288,14 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
           }
         }
 
-        const history = loadLogicalHistory(sessionId);
+        const storedHistory = loadLogicalHistory(sessionId);
+        const history =
+          input.contentOverrides === undefined
+            ? storedHistory
+            : storedHistory.map((message) => {
+                const override = input.contentOverrides?.get(message.id);
+                return override !== undefined ? { ...message, content: override } : message;
+              });
         const bundle = buildRequest({
           systemPrompt,
           tools,
@@ -409,9 +428,9 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
         .map((turn) => `${turn.id}:${turn.status}`)
         .join('|');
       const aggressive = compactOptions.aggressive === true;
-      const turns = sessions
-        .listTurns(sessionId)
-        .filter((turn) => turn.status !== 'undone' && turn.status !== 'running');
+      const allTurns = sessions.listTurns(sessionId);
+      const turns = allTurns.filter((turn) => turn.status !== 'undone' && turn.status !== 'running');
+      const runningTurns = allTurns.filter((turn) => turn.status === 'running');
 
       let retainedMessages: MessageRecord[] = [];
       let retainedFromSeq: number | undefined;
@@ -431,19 +450,32 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
             ),
           }))
           .filter((entry) => entry.messages.length > 0);
-        const lastTwo = turnsWithMessages.slice(-2);
-        if (lastTwo.length > 0) {
+        const runningWithMessages = runningTurns
+          .map((turn) => ({
+            turn,
+            messages: history.filter(
+              (message) =>
+                message.kind !== 'internal_summary' &&
+                (message.turnId === turn.id ||
+                  (turn.userMessageId !== undefined && message.id === turn.userMessageId)),
+            ),
+          }))
+          .filter((entry) => entry.messages.length > 0);
+        // Retain the last two complete turns plus the current in-progress turn
+        // (if any) so a mid-turn compaction never drops the active request/tool results.
+        const retainedEntries = [...turnsWithMessages.slice(-2), ...runningWithMessages];
+        if (retainedEntries.length > 0) {
           let minSeq = Number.POSITIVE_INFINITY;
-          for (const entry of lastTwo) {
+          for (const entry of retainedEntries) {
             for (const message of entry.messages) {
               if (message.seq < minSeq) {
                 minSeq = message.seq;
               }
             }
           }
-          const retainedTurnIds = new Set(lastTwo.map((entry) => entry.turn.id));
+          const retainedTurnIds = new Set(retainedEntries.map((entry) => entry.turn.id));
           const retainedUserMessageIds = new Set(
-            lastTwo
+            retainedEntries
               .map((entry) => entry.turn.userMessageId)
               .filter((id): id is string => id !== undefined),
           );
@@ -673,6 +705,20 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
           epoch: session.contextEpoch,
         };
       });
+    },
+
+    setEventSink(listener) {
+      eventListeners.clear();
+      if (listener !== undefined) {
+        eventListeners.add(listener);
+      }
+    },
+
+    addEventSink(listener) {
+      eventListeners.add(listener);
+      return () => {
+        eventListeners.delete(listener);
+      };
     },
   };
 

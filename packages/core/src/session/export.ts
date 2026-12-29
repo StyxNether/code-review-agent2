@@ -1,3 +1,4 @@
+import type { ReviewStore } from '../review/store.js';
 import type { SessionExportData } from './types.js';
 import type { SessionStore } from './store.js';
 
@@ -6,6 +7,7 @@ export function buildSessionExportData(
   sessions: SessionStore,
   sessionId: string,
   clock: () => Date = () => new Date(),
+  reviews?: ReviewStore,
 ): SessionExportData {
   const session = sessions.getSession(sessionId);
   if (session === undefined) {
@@ -36,6 +38,19 @@ export function buildSessionExportData(
       }
     }
   }
+  const findings: SessionExportData['findings'] =
+    reviews === undefined
+      ? []
+      : reviews.list({ sessionId }).flatMap((review) =>
+          review.result.files.flatMap((file) =>
+            file.findings.map((finding) => ({
+              ...finding,
+              file: file.file,
+              reviewId: review.id,
+              runId: review.runId,
+            })),
+          ),
+        );
   return {
     version: 1,
     exportedAt: clock().toISOString(),
@@ -45,7 +60,7 @@ export function buildSessionExportData(
     events,
     runs: sessions.listRuns(sessionId),
     usage: sessions.summarizeUsage({ sessionId }),
-    findings: [],
+    findings,
     toolSummary,
     contextSnapshots: sessions.listSnapshots(sessionId),
   };
@@ -121,6 +136,22 @@ export function renderSessionMarkdown(data: SessionExportData): string {
     if (message.toolCallId !== undefined) {
       lines.push('');
       lines.push(`tool_call_id: ${message.toolCallId}`);
+    }
+    lines.push('');
+  }
+
+  if (data.findings.length > 0) {
+    lines.push('## 审查发现');
+    lines.push('');
+    const oneLine = (value: string): string => value.replace(/\r?\n/g, ' ');
+    for (const finding of data.findings) {
+      lines.push(
+        `- [${finding.severity ?? '?'}] ${finding.file ?? '?'} @ ${finding.location ?? '?'}: ${oneLine(finding.issue ?? '')}${
+          finding.suggestion !== undefined && finding.suggestion !== ''
+            ? ` — ${oneLine(finding.suggestion)}`
+            : ''
+        }`,
+      );
     }
     lines.push('');
   }

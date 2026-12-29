@@ -1,4 +1,5 @@
 import { createMemoryStore } from '../memory/store.js';
+import { createReviewStore, type ReviewStore } from '../review/store.js';
 import type { MemoryStore } from '../memory/types.js';
 import { recoverSessionState } from '../session/recovery.js';
 import { createSessionStore, type SessionStore } from '../session/store.js';
@@ -33,6 +34,7 @@ export interface Storage {
   patchJournals: PatchJournalStore;
   sessions: SessionStore;
   memories: MemoryStore;
+  reviews: ReviewStore;
   recovery: PatchRecoveryReport;
   sessionRecovery: SessionRecoveryReport;
   close(): void;
@@ -51,6 +53,7 @@ export function createStorage(options: StorageOptions): Storage {
   const patchJournals = createPatchJournalStore(database);
   const sessions = createSessionStore(database);
   const memories = createMemoryStore(database);
+  const reviews = createReviewStore(database);
   const recovery =
     options.recoverOnOpen === false
       ? { recovered: [] }
@@ -67,6 +70,7 @@ export function createStorage(options: StorageOptions): Storage {
     patchJournals,
     sessions,
     memories,
+    reviews,
     recovery,
     sessionRecovery,
     close() {

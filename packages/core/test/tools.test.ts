@@ -28,6 +28,7 @@ describe('tool registry', () => {
       'glob',
       'grep',
       'run_command',
+      'update_plan',
       'memory_search',
       'remember',
     ]);

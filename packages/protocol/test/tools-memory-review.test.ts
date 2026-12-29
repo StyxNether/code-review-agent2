@@ -4,7 +4,9 @@ import {
   MemoryEntrySchema,
   ReadFileInfoSchema,
   ReadRangeSchema,
+  ReviewRecordSchema,
   ReviewResultSchema,
+  ReviewTargetSchema,
   ToolKindSchema,
   ToolResultSchema,
 } from '../src/index.js';
@@ -130,5 +132,33 @@ describe('review result schema', () => {
       }).success,
     ).toBe(false);
     expect(ReviewResultSchema.safeParse({ files: [] }).success).toBe(false);
+  });
+
+  it('validates review targets and persisted review records', () => {
+    const target = ReviewTargetSchema.parse({
+      kind: 'project',
+      root: '/repo',
+      files: ['src/a.ts'],
+      truncated: true,
+    });
+    expect(target.kind).toBe('project');
+    expect(ReviewTargetSchema.safeParse({ kind: 'other', root: '/repo', files: [] }).success).toBe(false);
+    const record = ReviewRecordSchema.parse({
+      id: 'rev_1',
+      runId: 'run_1',
+      sessionId: 'sess_1',
+      kind: 'inline',
+      target: { kind: 'inline', root: '/repo/src', files: ['a.ts'] },
+      result: { files: [], summary: '' },
+      reportPath: '/data/artifacts/reviews/run_1.md',
+      createdAt: '2026-12-29T10:00:00.000Z',
+    });
+    expect(record.result.files).toEqual([]);
+    expect(
+      ReviewRecordSchema.safeParse({
+        ...record,
+        createdAt: 'not-a-date',
+      }).success,
+    ).toBe(false);
   });
 });

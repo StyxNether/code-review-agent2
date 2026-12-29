@@ -1,4 +1,5 @@
 import type { ContextManager } from '../context/manager.js';
+import { createReviewStore, type ReviewStore } from '../review/store.js';
 import type { StorageDatabase } from '../storage/database.js';
 import type { SnapshotStore } from '../storage/snapshot-store.js';
 import { SessionError } from './errors.js';
@@ -18,6 +19,8 @@ export interface SessionServiceOptions {
   sessions: SessionStore;
   snapshots: SnapshotStore;
   context: ContextManager;
+  /** Optional review store used to include findings in exports. */
+  reviews?: ReviewStore;
   clock?: () => Date;
   /** Current max context token budget used for compaction checks after model switches. */
   maxContextTokens?: number;
@@ -44,8 +47,9 @@ export interface SessionService {
 
 /** High-level session operations shared by M4/M5 (Design §11.2). */
 export function createSessionService(options: SessionServiceOptions): SessionService {
-  const { database, sessions, snapshots, context } = options;
+  const { database, sessions, snapshots, context, reviews } = options;
   const clock = options.clock ?? database.clock;
+  const reviewStore = reviews ?? createReviewStore(database);
 
   function requireSession(sessionId: string): SessionRecord {
     const session = sessions.getSession(sessionId);
@@ -202,7 +206,7 @@ export function createSessionService(options: SessionServiceOptions): SessionSer
       if (sessions.getSession(sessionId) === undefined) {
         throw new SessionError(`会话不存在：${sessionId}`, 'not_found');
       }
-      return buildSessionExportData(sessions, sessionId, clock);
+      return buildSessionExportData(sessions, sessionId, clock, reviewStore);
     },
 
     exportSession(sessionId, format) {

@@ -1,4 +1,4 @@
-import type { ToolKind, ToolResult } from '@cra2/protocol';
+import type { PlanItem, ToolKind, ToolResult } from '@cra2/protocol';
 import type { z } from 'zod';
 import type { EnvInput } from '../command/env.js';
 import type { CommandRunner } from '../command/runner.js';
@@ -31,6 +31,10 @@ export interface ToolContext {
     execTimeoutSeconds?: number;
   };
   signal?: AbortSignal;
+  /** Runtime callback used by `update_plan` to publish plan changes. */
+  updatePlan?: (items: PlanItem[]) => Promise<void> | void;
+  /** Live command output callback (used for ephemeral tool.delta events). */
+  onOutput?: (stream: 'stdout' | 'stderr', delta: string) => void;
 }
 
 /** Unified tool definition (Design §6.1). Permission checks happen before the handler. */

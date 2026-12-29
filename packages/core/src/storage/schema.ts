@@ -235,6 +235,26 @@ export const memoryEventsTable = sqliteTable('memory_events', {
   createdAt: text('created_at').notNull(),
 });
 
+/** Persisted review results (Design §10.3 / §11.1). */
+export const reviewsTable = sqliteTable(
+  'reviews',
+  {
+    id: text('id').primaryKey(),
+    runId: text('run_id').notNull(),
+    sessionId: text('session_id').notNull(),
+    workspaceId: text('workspace_id'),
+    kind: text('kind').notNull(),
+    targetJson: text('target_json').notNull(),
+    resultJson: text('result_json').notNull(),
+    reportPath: text('report_path'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_reviews_run_id').on(table.runId),
+    index('idx_reviews_session').on(table.sessionId),
+  ],
+);
+
 export const storageSchema = {
   workspacesTable,
   approvalsTable,
@@ -249,4 +269,5 @@ export const storageSchema = {
   contextSnapshotsTable,
   memoriesTable,
   memoryEventsTable,
+  reviewsTable,
 };

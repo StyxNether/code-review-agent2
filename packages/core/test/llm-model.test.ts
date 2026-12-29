@@ -560,6 +560,96 @@ describe('createModel request body (fake HTTP)', () => {
       createModel(baseResolved({ thinking: 'budget:0' }), { fetch: fakeFetch(() => completionResponse('x')).fetch }),
     ).toThrowError(/思考挡位/);
   });
+
+  it('binds tool definitions and round-trips assistant/tool messages', async () => {
+    const fake = fakeFetch(() =>
+      jsonResponse({
+        id: 'chatcmpl-tools',
+        object: 'chat.completion',
+        created: 1_700_000_000,
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  id: 'call_next',
+                  type: 'function',
+                  function: { name: 'read_file', arguments: '{"path":"b.ts"}' },
+                },
+              ],
+            },
+            finish_reason: 'tool_calls',
+          },
+        ],
+        usage: { prompt_tokens: 20, completion_tokens: 8 },
+      }),
+    );
+    const model = createModel(baseResolved(), { fetch: fake.fetch, maxRetries: 0 });
+    const response = await model.invoke(
+      [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'read a' },
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [{ id: 'call_prev', name: 'read_file', arguments: '{"path":"a.ts"}' }],
+        },
+        { role: 'tool', content: 'content of a', toolCallId: 'call_prev', name: 'read_file' },
+      ],
+      {
+        tools: [
+          {
+            name: 'read_file',
+            description: 'read file',
+            parameters: {
+              type: 'object',
+              properties: { path: { type: 'string' } },
+              required: ['path'],
+              additionalProperties: false,
+            },
+          },
+        ],
+        toolChoice: 'auto',
+      },
+    );
+    expect(response.toolCalls?.[0]).toMatchObject({
+      id: 'call_next',
+      name: 'read_file',
+      arguments: '{"path":"b.ts"}',
+    });
+    const body = fake.requests[0]!.body;
+    expect(body.tools).toEqual([
+      {
+        type: 'function',
+        function: {
+          name: 'read_file',
+          description: 'read file',
+          parameters: {
+            type: 'object',
+            properties: { path: { type: 'string' } },
+            required: ['path'],
+            additionalProperties: false,
+          },
+        },
+      },
+    ]);
+    expect(body.tool_choice).toBe('auto');
+    const sentMessages = body.messages as Array<Record<string, unknown>>;
+    const assistant = sentMessages.find((message) => message.role === 'assistant');
+    expect(assistant?.tool_calls).toEqual([
+      {
+        id: 'call_prev',
+        type: 'function',
+        function: { name: 'read_file', arguments: '{"path":"a.ts"}' },
+      },
+    ]);
+    const toolMessage = sentMessages.find((message) => message.role === 'tool');
+    expect(toolMessage).toMatchObject({ tool_call_id: 'call_prev', content: 'content of a' });
+  });
 });
 
 describe('probe', () => {

@@ -105,6 +105,13 @@ function serializeHistoryForFingerprint(messages: readonly ContextMessage[]): un
   }));
 }
 
+/** Pure context helper port exposed by CoreRuntimePort (Design §19.1). */
+export interface ContextBuilder {
+  buildRequest: typeof buildRequest;
+  compact: typeof compactHistory;
+  fingerprint: typeof fingerprint;
+}
+
 /** Computes static and request prefix fingerprints (Design §8.1). */
 export function fingerprint(input: FingerprintInput): FingerprintResult {
   const tools = canonicalizeTools(input.tools);

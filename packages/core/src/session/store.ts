@@ -495,6 +495,7 @@ export function createSessionStore(database: StorageDatabase): SessionStore {
           'approvals',
           'file_snapshots',
           'patch_journal',
+          'reviews',
         ]) {
           sqlite.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(id);
         }

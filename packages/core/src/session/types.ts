@@ -213,6 +213,17 @@ export interface ModelSwitchResult {
   event?: EventRecord;
 }
 
+export interface SessionExportFinding {
+  file?: string;
+  severity?: string;
+  location?: string;
+  issue?: string;
+  suggestion?: string;
+  uncertain?: boolean;
+  reviewId?: string;
+  runId?: string;
+}
+
 export interface SessionExportData {
   version: 1;
   exportedAt: string;
@@ -222,7 +233,7 @@ export interface SessionExportData {
   events: EventRecord[];
   runs: RunRecord[];
   usage: UsageSummary;
-  findings: unknown[];
+  findings: SessionExportFinding[];
   toolSummary: Array<{ toolCallId: string; tool: string; ok: boolean; durationMs: number }>;
   contextSnapshots: ContextSnapshotRecord[];
 }
