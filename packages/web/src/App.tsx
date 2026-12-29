@@ -340,26 +340,64 @@ export function App(): ReactNode {
         )}
         {view === 'chat' && activeSessionId === null && (
           <div className="page empty-page" data-testid="empty-chat-page">
-            <h1>开始使用</h1>
-            {workspaces.length === 0 ? (
-              <p className="muted">
-                还没有工作区。请在左侧输入工作区目录的绝对路径并点击「添加工作区」，然后新建会话。
-              </p>
-            ) : (
-              <p className="muted">
-                在左侧选择一个会话，或点击「新建会话」开始新的对话。
-                {activeSession === null && selectedWorkspaceId === '' ? '（尚未选择工作区）' : ''}
-              </p>
-            )}
-            <div className="card quick-start">
-              <h2>功能入口</h2>
-              <ul className="plain-list">
-                <li>代码审查：对文件/目录或粘贴的代码给出分级问题清单（默认静态审查）</li>
-                <li>文件浏览：查看工作区目录树与文件内容（凭证路径不可直接读取）</li>
-                <li>记忆：管理用户/项目长期记忆，确认隔离候选</li>
-                <li>用量与缓存：查看逐调用 usage 与缓存命中率</li>
-                <li>设置：供应商、模型、权限默认值、上下文阈值与命令超时</li>
-              </ul>
+            <section className="hero-card">
+              <div className="hero-mark" aria-hidden="true">
+                C
+              </div>
+              <div className="hero-copy">
+                <span className="eyebrow">本地编码助手 · 代码审查</span>
+                <h1>开始使用</h1>
+                {workspaces.length === 0 ? (
+                  <p className="muted">
+                    还没有工作区。请在左侧输入工作区目录的绝对路径并点击「添加工作区」，然后新建会话。
+                  </p>
+                ) : (
+                  <p className="muted">
+                    在左侧选择一个会话，或点击「新建会话」开始新的对话。
+                    {activeSession === null && selectedWorkspaceId === '' ? '（尚未选择工作区）' : ''}
+                  </p>
+                )}
+              </div>
+              <div className="hero-actions">
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={selectedWorkspaceId === ''}
+                  onClick={() => {
+                    void handleNewSession().catch((error: unknown) => setGlobalError(errorText(error)));
+                  }}
+                >
+                  开始新会话
+                </button>
+                <button type="button" className="btn" onClick={() => setView('review')}>
+                  运行代码审查
+                </button>
+                <button type="button" className="btn" onClick={() => setView('settings')}>
+                  配置模型与预设
+                </button>
+              </div>
+            </section>
+            <div className="quick-start-grid">
+              <div className="card quick-card">
+                <h2>代码审查</h2>
+                <p className="muted">对文件/目录或粘贴的代码给出分级问题清单（默认静态审查）。</p>
+              </div>
+              <div className="card quick-card">
+                <h2>文件浏览</h2>
+                <p className="muted">查看工作区目录树与文件内容（凭证路径不可直接读取）。</p>
+              </div>
+              <div className="card quick-card">
+                <h2>记忆</h2>
+                <p className="muted">管理用户/项目长期记忆，确认隔离候选。</p>
+              </div>
+              <div className="card quick-card">
+                <h2>用量与缓存</h2>
+                <p className="muted">查看逐调用 usage 与缓存命中率。</p>
+              </div>
+              <div className="card quick-card">
+                <h2>设置</h2>
+                <p className="muted">预先配置供应商/经典模型预设、权限默认值、上下文阈值与命令超时。</p>
+              </div>
             </div>
           </div>
         )}
@@ -372,7 +410,9 @@ export function App(): ReactNode {
         {view === 'files' && <FilesPage workspaces={workspaces} sessions={sessions} />}
         {view === 'memory' && <MemoryPage workspaces={workspaces} />}
         {view === 'usage' && <UsagePage />}
-        {view === 'settings' && <SettingsPage onSaved={handleConfigSaved} />}
+        {view === 'settings' && (
+          <SettingsPage onSaved={handleConfigSaved} presets={bootstrap?.presets ?? []} />
+        )}
         {view === 'help' && <HelpPage />}
       </main>
     </div>

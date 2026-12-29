@@ -29,6 +29,8 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   // --- Onboarding wizard ---
   await expect(page.getByTestId('onboarding')).toBeVisible();
   await expect(page.getByTestId('onboarding-preset')).toHaveValue('deepseek');
+  await expect(page.getByTestId('onboarding-preset-preview')).toContainText('deepseek-flash');
+  await expect(page.getByTestId('onboarding-preset-preview')).toContainText('1.05M tokens');
   await page.getByTestId('onboarding-next').click();
 
   await page.getByTestId('onboarding-key').fill('sk-e2e-test-key-123456');
@@ -36,6 +38,8 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   await page.getByTestId('onboarding-next').click();
 
   await expect(page.getByTestId('onboarding-model')).toHaveValue('deepseek-flash');
+  await expect(page.getByTestId('onboarding-model-meta')).toContainText('1.05M tokens');
+  await expect(page.getByTestId('onboarding-model-meta')).toContainText('工具调用');
   await page.getByTestId('onboarding-next').click();
 
   await page.getByTestId('onboarding-test').click();
@@ -202,8 +206,43 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   await expect(page.getByTestId('settings-page')).toBeVisible();
   await expect(page.getByTestId('settings-page')).toContainText('API Key：已配置');
   await expect(page.getByTestId('settings-page')).not.toContainText('sk-e2e-test-key-123456');
+  await expect(page.getByTestId('preset-library')).toBeVisible();
+  await expect(page.getByTestId('preset-card-openrouter')).toContainText('OpenRouter');
+  await expect(page.getByTestId('provider-card-DeepSeek')).toContainText('上下文窗口');
+  await expect(page.getByTestId('provider-card-DeepSeek')).toContainText('1.05M tokens');
+  await page.getByTestId('preset-card-openrouter').getByRole('button', { name: '使用预设' }).click();
+  await expect(page.getByTestId('provider-card-OpenRouter')).toBeVisible();
+  await expect(page.getByTestId('provider-card-OpenRouter')).toContainText('模型清单与参数（9）');
+  // Draft a general-settings change before saving models; saving one section
+  // must not discard unsaved drafts from the other.
   await page.getByLabel('默认权限模式').selectOption('auto');
   await page.getByLabel('命令超时').fill('30000');
+  await page.getByRole('button', { name: '保存模型配置' }).click();
+  await expect(page.getByText('模型配置已保存')).toBeVisible();
+  await expect(page.getByLabel('默认权限模式')).toHaveValue('auto');
+  await expect(page.getByLabel('命令超时')).toHaveValue('30000');
+  const savedModels = await page.evaluate(async () => {
+    const response = await fetch('/api/config');
+    const data = (await response.json()) as {
+      models: {
+        providers: Array<{
+          name: string;
+          has_api_key: boolean;
+          models: Array<string | { name: string; context_window?: number; max_output_tokens?: number }>;
+        }>;
+      };
+    };
+    return data.models.providers;
+  });
+  const deepseek = savedModels.find((provider) => provider.name === 'DeepSeek');
+  const openrouter = savedModels.find((provider) => provider.name === 'OpenRouter');
+  expect(deepseek?.has_api_key).toBe(true);
+  expect(openrouter?.models).toHaveLength(9);
+  expect(openrouter?.models[0]).toMatchObject({
+    name: 'openai/gpt-6-astra',
+    context_window: 1_050_000,
+    max_output_tokens: 128_000,
+  });
   await page.getByTestId('settings-save').click();
   await expect(page.getByText('设置已保存')).toBeVisible();
   const config = await page.evaluate(async () => {

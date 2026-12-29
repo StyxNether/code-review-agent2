@@ -1,6 +1,13 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import type { BootstrapResponse, OnboardingRequest, ProbeResultDto, ProviderPreset } from '@cra2/protocol';
+import type {
+  BootstrapResponse,
+  ModelEntry,
+  OnboardingRequest,
+  ProbeResultDto,
+  ProviderPresetModel,
+} from '@cra2/protocol';
 import { ApiClientError, api } from '../api';
+import { formatExactTokens, formatTokenCount, presetModelsToEntries } from '../model-drafts';
 
 export interface OnboardingProps {
   bootstrap: BootstrapResponse;
@@ -16,11 +23,14 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function presetToModels(preset: ProviderPreset): Array<{ name: string; thinking?: { selected: string; levels: string[] } }> {
-  return preset.models.map((model) => ({
-    name: model.name,
-    ...(model.thinking !== undefined ? { thinking: model.thinking } : {}),
-  }));
+function presetModelMeta(model: ProviderPresetModel): string[] {
+  const parts: string[] = [];
+  if (model.context_window !== undefined) parts.push(`上下文 ${formatTokenCount(model.context_window)}`);
+  if (model.max_output_tokens !== undefined) parts.push(`输出 ${formatTokenCount(model.max_output_tokens)}`);
+  if (model.supports_tools === true) parts.push('工具调用');
+  if (model.supports_vision === true) parts.push('图像输入');
+  if (model.thinking !== undefined) parts.push(`思考 ${model.thinking.selected}`);
+  return parts;
 }
 
 export function Onboarding({ bootstrap, onComplete }: OnboardingProps): ReactNode {
@@ -44,6 +54,7 @@ export function Onboarding({ bootstrap, onComplete }: OnboardingProps): ReactNod
   const providerBaseUrl = preset !== undefined ? baseUrl : customBaseUrl.trim();
   const selectedModel = preset !== undefined ? modelName : customModelName.trim();
   const modelRef = providerName !== '' && selectedModel !== '' ? `${providerName}/${selectedModel}` : '';
+  const selectedPresetModel = preset?.models.find((model) => model.name === modelName);
 
   function selectPreset(id: string): void {
     setPresetId(id);
@@ -72,11 +83,12 @@ export function Onboarding({ bootstrap, onComplete }: OnboardingProps): ReactNod
     if (selectedModel === '') {
       throw new Error('请选择或填写默认模型');
     }
-    const models =
-      preset !== undefined
-        ? presetToModels(preset)
-        : [{ name: selectedModel }];
-    if (!models.some((model) => model.name === selectedModel)) {
+    const models: ModelEntry[] =
+      preset !== undefined ? presetModelsToEntries(preset) : [{ name: selectedModel }];
+    const hasSelected = models.some((model) =>
+      typeof model === 'string' ? model === selectedModel : model.name === selectedModel,
+    );
+    if (!hasSelected) {
       models.push({ name: selectedModel });
     }
     return {
@@ -84,17 +96,7 @@ export function Onboarding({ bootstrap, onComplete }: OnboardingProps): ReactNod
         ...(preset !== undefined ? { preset_id: preset.id } : {}),
         name: providerName,
         base_url: providerBaseUrl,
-        models: models.map((model) => ({
-          name: model.name,
-          ...(model.thinking !== undefined
-            ? {
-                thinking: {
-                  selected: model.thinking.selected as never,
-                  levels: model.thinking.levels as never,
-                },
-              }
-            : {}),
-        })),
+        models,
         api_key: apiKey.trim(),
       },
       default: `${providerName}/${selectedModel}`,
@@ -193,10 +195,49 @@ export function Onboarding({ bootstrap, onComplete }: OnboardingProps): ReactNod
               <option value="custom">自定义供应商</option>
             </select>
             {preset !== undefined ? (
-              <p className="muted">
-                {preset.thinking_note ??
-                  `预填模型：${preset.models.map((model) => model.name).join('、')}；Base URL 与模型均可在下方或设置页修改。`}
-              </p>
+              <div className="preset-preview" data-testid="onboarding-preset-preview">
+                <div className="preset-preview-head">
+                  <div>
+                    <strong>{preset.name}</strong>
+                    <span className="muted small-text">
+                      {preset.description ?? '预填模型与 Base URL，可在下方或设置页修改'}
+                    </span>
+                  </div>
+                  <div className="preset-links">
+                    {preset.api_key_url !== undefined && (
+                      <a href={preset.api_key_url} target="_blank" rel="noreferrer" className="small-link">
+                        获取 API Key ↗
+                      </a>
+                    )}
+                    {preset.docs_url !== undefined && (
+                      <a href={preset.docs_url} target="_blank" rel="noreferrer" className="small-link">
+                        文档 ↗
+                      </a>
+                    )}
+                  </div>
+                </div>
+                <div className="preset-url-row">
+                  <span className="muted small-text">Base URL</span>
+                  <code>{preset.base_url}</code>
+                </div>
+                {preset.thinking_note !== undefined && (
+                  <p className="inline-hint">{preset.thinking_note}</p>
+                )}
+                <div className="preset-model-list">
+                  {preset.models.map((model) => (
+                    <div className="preset-model-row" key={model.name}>
+                      <span className="mono preset-model-name">{model.name}</span>
+                      <span className="preset-model-chips">
+                        {presetModelMeta(model).map((meta) => (
+                          <span className="chip" key={meta}>
+                            {meta}
+                          </span>
+                        ))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             ) : (
               <div className="form-grid">
                 <label className="field">
@@ -266,12 +307,24 @@ export function Onboarding({ bootstrap, onComplete }: OnboardingProps): ReactNod
             {preset !== undefined && (
               <label className="field">
                 <span>Base URL（可按需修改）</span>
-                <input
-                  className="input"
-                  aria-label="Base URL"
-                  value={baseUrl}
-                  onChange={(event) => setBaseUrl(event.target.value)}
-                />
+                <div className="input-with-link">
+                  <input
+                    className="input"
+                    aria-label="Base URL"
+                    value={baseUrl}
+                    onChange={(event) => setBaseUrl(event.target.value)}
+                  />
+                  {preset.api_key_url !== undefined && (
+                    <a
+                      href={preset.api_key_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn small link-btn"
+                    >
+                      获取 API Key ↗
+                    </a>
+                  )}
+                </div>
               </label>
             )}
           </div>
@@ -298,6 +351,69 @@ export function Onboarding({ bootstrap, onComplete }: OnboardingProps): ReactNod
                   </select>
                 </label>
                 <p className="muted">模型引用：{modelRef || '—'}</p>
+                {selectedPresetModel !== undefined && (
+                  <div className="model-inspect-card" data-testid="onboarding-model-meta">
+                    <div className="model-inspect-grid">
+                      <div>
+                        <span className="muted small-text">上下文窗口</span>
+                        <strong title={selectedPresetModel.context_window !== undefined ? `${formatExactTokens(selectedPresetModel.context_window)} tokens` : undefined}>
+                          {selectedPresetModel.context_window !== undefined
+                            ? formatTokenCount(selectedPresetModel.context_window)
+                            : '未标注'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="muted small-text">最大输出</span>
+                        <strong title={selectedPresetModel.max_output_tokens !== undefined ? `${formatExactTokens(selectedPresetModel.max_output_tokens)} tokens` : undefined}>
+                          {selectedPresetModel.max_output_tokens !== undefined
+                            ? formatTokenCount(selectedPresetModel.max_output_tokens)
+                            : '未标注'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="muted small-text">工具调用</span>
+                        <strong>
+                          {selectedPresetModel.supports_tools === undefined
+                            ? '未标注'
+                            : selectedPresetModel.supports_tools
+                              ? '支持'
+                              : '不支持'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="muted small-text">图像输入</span>
+                        <strong>
+                          {selectedPresetModel.supports_vision === undefined
+                            ? '未标注'
+                            : selectedPresetModel.supports_vision
+                              ? '支持'
+                              : '不支持'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="muted small-text">思考挡位</span>
+                        <strong>
+                          {selectedPresetModel.thinking !== undefined
+                            ? `${selectedPresetModel.thinking.selected}（${selectedPresetModel.thinking.levels.join('/')}）`
+                            : '未配置'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="muted small-text">temperature 策略</span>
+                        <strong>
+                          {selectedPresetModel.temperature !== undefined
+                            ? String(selectedPresetModel.temperature)
+                            : selectedPresetModel.thinking !== undefined
+                              ? '推理模型省略（按模型默认）'
+                              : '默认 0.2'}
+                        </strong>
+                      </div>
+                    </div>
+                    {selectedPresetModel.thinking_note !== undefined && (
+                      <p className="inline-hint">{selectedPresetModel.thinking_note}</p>
+                    )}
+                  </div>
+                )}
               </>
             ) : (
               <label className="field">

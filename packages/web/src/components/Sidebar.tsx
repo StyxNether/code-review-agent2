@@ -3,6 +3,39 @@ import type { SessionDto, WorkspaceDto } from '@cra2/protocol';
 
 export type View = 'chat' | 'review' | 'files' | 'memory' | 'usage' | 'settings' | 'help';
 
+type IconName = 'chat' | 'review' | 'files' | 'memory' | 'usage' | 'settings' | 'help';
+
+const ICON_PATHS: Record<IconName, string> = {
+  chat: 'M4 5h16v10H9l-5 4V5Z',
+  review: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm5 12 4 4M8.5 11l2 2 4-4',
+  files: 'M3 6h6l2 2h10v10H3V6Z',
+  memory: 'M6 4h12v16l-3-2-3 2-3-2-3 2V4Zm3 5h6M9 12h6',
+  usage: 'M5 19V9m5 10V5m5 14v-7m5 7V8',
+  settings:
+    'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm7.4 2.1 1.6 1.2-1.4 3-1.9-.5a7 7 0 0 1-1.4 1.4l.3 1.9-3.2.9-1-1.7a7 7 0 0 1-1.9 0l-1 1.7-3.2-.9.3-1.9a7 7 0 0 1-1.4-1.4l-1.9.5-1.4-3 1.6-1.2a7 7 0 0 1 0-2.2L3.6 9.9l1.4-3 1.9.5a7 7 0 0 1 1.4-1.4l-.3-1.9 3.2-.9 1 1.7a7 7 0 0 1 1.9 0l1-1.7 3.2.9-.3 1.9a7 7 0 0 1 1.4 1.4l1.9-.5 1.4 3-1.6 1.2a7 7 0 0 1 0 2.2Z',
+  help: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm-2.5 5.8a2.5 2.5 0 1 1 4.2 1.8c-.9.7-1.7 1.2-1.7 2.4m0 2.6h.01',
+};
+
+function NavIcon({ name }: { name: IconName }): ReactNode {
+  return (
+    <svg
+      className="nav-icon"
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={ICON_PATHS[name]} />
+    </svg>
+  );
+}
+
 export interface SidebarProps {
   workspaces: WorkspaceDto[];
   selectedWorkspaceId: string;
@@ -98,7 +131,7 @@ export function Sidebar({
             </option>
           ))}
         </select>
-        <form className="inline-form" onSubmit={(event) => void handleAddWorkspace(event)}>
+        <form className="inline-form workspace-add" onSubmit={(event) => void handleAddWorkspace(event)}>
           <input
             className="input"
             aria-label="工作区目录路径"
@@ -106,7 +139,7 @@ export function Sidebar({
             value={workspacePath}
             onChange={(event) => setWorkspacePath(event.target.value)}
           />
-          <button type="submit" className="btn" disabled={adding || workspacePath.trim() === ''}>
+          <button type="submit" className="btn small" disabled={adding || workspacePath.trim() === ''}>
             {adding ? '添加中…' : '添加工作区'}
           </button>
         </form>
@@ -118,35 +151,40 @@ export function Sidebar({
           className={`nav-item ${view === 'chat' ? 'active' : ''}`}
           onClick={() => onNavigate('chat')}
         >
-          对话
+          <NavIcon name="chat" />
+          <span>对话</span>
         </button>
         <button
           type="button"
           className={`nav-item ${view === 'review' ? 'active' : ''}`}
           onClick={() => onNavigate('review')}
         >
-          代码审查
+          <NavIcon name="review" />
+          <span>代码审查</span>
         </button>
         <button
           type="button"
           className={`nav-item ${view === 'files' ? 'active' : ''}`}
           onClick={() => onNavigate('files')}
         >
-          文件浏览
+          <NavIcon name="files" />
+          <span>文件浏览</span>
         </button>
         <button
           type="button"
           className={`nav-item ${view === 'memory' ? 'active' : ''}`}
           onClick={() => onNavigate('memory')}
         >
-          记忆
+          <NavIcon name="memory" />
+          <span>记忆</span>
         </button>
         <button
           type="button"
           className={`nav-item ${view === 'usage' ? 'active' : ''}`}
           onClick={() => onNavigate('usage')}
         >
-          用量与缓存
+          <NavIcon name="usage" />
+          <span>用量与缓存</span>
         </button>
       </nav>
 
@@ -221,14 +259,16 @@ export function Sidebar({
           className={`nav-item ${view === 'settings' ? 'active' : ''}`}
           onClick={() => onNavigate('settings')}
         >
-          设置
+          <NavIcon name="settings" />
+          <span>设置</span>
         </button>
         <button
           type="button"
           className={`nav-item ${view === 'help' ? 'active' : ''}`}
           onClick={() => onNavigate('help')}
         >
-          帮助
+          <NavIcon name="help" />
+          <span>帮助</span>
         </button>
       </nav>
     </aside>
