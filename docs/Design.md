@@ -700,13 +700,13 @@ interface EphemeralEvent<T = unknown> {
 
 - 布局：左侧（工作区切换、会话列表/搜索、新建会话、审查入口、设置、帮助）；主区（对话/审查/文件视图）；右侧面板（计划 TODO、工具时间线、变更文件/diff、用量与缓存命中、上下文 epoch/压缩信息；v1 固定展开，无可折叠控制）。
 - **首次启动引导（onboarding）**：无配置时 `GET /api/bootstrap` 返回 `needsOnboarding`，Web 自动进入向导：选择预设供应商（预览该预设的 Base URL、经典模型与参数/API Key 获取链接）→ 输入 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型（展示上下文窗口/最大输出/工具/图像/思考挡位等参数摘要）→ 可选连通测试 → 完成并进入会话。
-- 对话：流式 Markdown（安全渲染、代码块带语言类名、行号与本地打包语法高亮：常用语言 token 以 React 元素节点渲染、多行 token 保持行对齐、未知/未注册语言回退纯文本、明/暗主题变量配色；`文件:行号` 点击跳转尚未实现）；工具卡片（工具名、参数摘要、状态、耗时、结果截断预览；完整输出落盘 artifacts，Web 暂未提供下载入口）；过程叙述与最终回答视觉分层；错误可读。
+- 对话：流式 Markdown（安全渲染、代码块带语言类名、行号与本地打包语法高亮：常用语言 token 以 React 元素节点渲染、多行 token 保持行对齐、未知/未注册语言回退纯文本、明/暗主题变量配色；内联代码若为工作区相对路径形态（`path` / `path:line` / `path:line-line`，行号 1-based；需含 `/` 或常见源码/配置扩展名，裸标识如 `console.log`、`Math.max`、`process.env` 不建链；链接文本内的内联代码保持纯 `<code>`，不嵌套交互元素）则渲染为可点击按钮（按钮语义、键盘可达、`data-file-path`/`data-line`/`data-end-line` 与含目标行范围的 `aria-label`），点击切换到文件页并按当前会话工作区加载该文件、滚动并高亮目标行或行范围；绝对路径、盘符路径、`..` 越界、URL 与普通文本不建链，凭证路径/文件不存在/未选择或缺少工作区显示可读提示；危险协议/原始 HTML 安全策略不变）；工具卡片（工具名、参数摘要、状态、耗时、结果截断预览；完整输出落盘 artifacts，Web 暂未提供下载入口）；过程叙述与最终回答视觉分层；错误可读。
 - 模型切换：对话顶部/侧栏模型选择器，切换调用 `PATCH /api/sessions/:id`（保留历史、显示 `session.model_changed`、按目标模型 `context_window` 重估有效预算并在需要时提示压缩）；不等同于新建会话。
 - 审批弹窗：**目的**（`purpose`）、命令/操作、风险原因（含 low/medium/high）、cwd、diff/文件预览、`本次允许` / `本会话允许同类` / `拒绝并说明`；多个 pending 队列；刷新/重连恢复；键盘可达；凭证值仅掩码展示。
 - 权限模式选择器：会话内可切换（切换需确认并记录，发 `permission.mode_changed`）；新建会话继承 `settings.json` 默认权限模式；显示当前模式；`full` 时仍提示凭证/工作区外门禁。
 - 变更/回滚：每轮变更文件列表 + 统一 diff；撤销该轮（基于 `file_snapshots` 恢复/补偿）需确认（对应 `/undo`）。
-- 审查页：输入路径/粘贴代码/选目录；默认静态审查（可显式开启执行）；结果显示为按文件/严重级别过滤的 findings 列表；查看同一结构化结果的 Markdown/JSON 导出；一键进入修复会话。
-- 文件页：树浏览 + 只读查看（含编码/行号提示）+ 变更对比。
+- 审查页：输入路径/粘贴代码/选目录；默认静态审查（可显式开启执行）；结果显示为按文件/严重级别过滤的 findings 列表；finding 的 `location`（`path:line` / 行范围）符合工作区相对路径形态时同样渲染为可点击文件链接，使用该审查记录（或当前所选）工作区上下文跳转文件页并定位/高亮目标行，非路径 location（如 `<stdin>`、越界路径）保持纯代码文本；查看同一结构化结果的 Markdown/JSON 导出；一键进入修复会话。
+- 文件页：树浏览 + 只读查看（含编码/行号提示；`read_file` 输出按行渲染，支持从聊天/审查文件链接定位滚动并高亮目标行或行范围；目标行超出首页窗口时按目标行重新取窗，范围超出当前窗口/文件总行数时明确提示裁剪位置；审查子目录根产生的新工作区记录经列表刷新/按需刷新后可解析）+ 变更对比。
 - 记忆页：项目/用户记忆分组，默认选中第一个工作区（`scope=all` + 该项目 `projectId`，同时展示用户记忆与项目记忆；可切换工作区，清空项目筛选时仅显示用户记忆）；搜索（FTS5）、查看来源/证据/有效期/状态、编辑/删除/新增；隔离候选（quarantined）高亮待确认；页头说明 SQLite+FTS5 真源与 Markdown 只读镜像，搜索结果显示检索模式（FTS/LIKE）、命中数、token 与省略数（v1 未提供镜像状态查询）。
 - 设置：供应商预设模型库（一键添加/重置预设供应商与其经典模型参数）、结构化模型编辑器（模型名称、思考挡位 selected/levels、temperature、上下文窗口、最大输出、工具/图像能力；可增删模型；通过刷新合并/手动新增的模型与未编辑的旧版字符串条目以字符串简写保存并继承同名预设提示，编辑任一参数后转为显式对象并保留已继承的预设字段）、“从供应商刷新模型”（对已保存供应商查询 `/models`，仅把缺失模型以字符串简写合并进草稿，可一键加入/撤销，不删除本地模型/不覆写参数，失败显示可读提示）、供应商/模型/思考挡位、key 存储（明文/环境变量，key 仅掩码）、默认权限、上下文阈值、命令超时、数据目录说明、导入旧 `~/.cra` 配置；写入前校验并提示结果。设置保存按与初始快照的差异生成稀疏 patch，仅写入显式改动字段——不会把 schema 默认 `command.timeoutMs` 等落盘，从而保持 `CRA2_EXEC_TIMEOUT` 等环境变量回退有效。
 - 用量：会话/运行 token、缓存命中率、调用次数、耗时、逐调用指纹与 epoch；按模型拆分。
@@ -754,7 +754,7 @@ interface EphemeralEvent<T = unknown> {
 - **审查与 CLI 专项**：单一 `ReviewResult` 渲染 md/json、校验重试一次、`--per-file`、默认静态/`--allow-exec`、headless 审批 DENY、审查根与 POSIX 相对化、无配置退出 2；`cra2 uninstall` 默认确认值/运行服务拒绝/只清登记变量（临时目录测试）。
 - **API/SSE 专项**：durable seq 事务与唯一约束、`Last-Event-ID` 只重放 durable、ephemeral 无 seq；`clientMessageId` 幂等与 409、审批已处理 409、`PUT /api/config` key 语义、`PATCH /api/sessions/:id` 模型切换；onboarding bootstrap 标记；`POST /api/config/provider-models` 契约（模型目录查询、未知 provider/无 key/上游失败 envelope 与掩码）。
 - **模型目录与预设回归专项**：`listProviderModels` 假 HTTP（成功/401/5xx/超时/取消/畸形响应/密钥掩码，无真实网络）；9 个内置预设各取代表模型断言 `thinking`/`temperature`/`max_tokens`/`context_window` 的解析与请求体。
-- **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、Markdown 代码块本地高亮（token 类名、未知语言纯文本回退、代码内脚本不执行）、审查页、设置、会话导出；Windows 可运行。
+- **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、Markdown 代码块本地高亮（token 类名、未知语言纯文本回退、代码内脚本不执行）、聊天内联代码与审查 findings 文件链接跳转（目标行/范围高亮与滚动、不存在文件/凭证路径/无工作区可读提示）、审查页、设置、会话导出；Windows 可运行。
 - **评测（eval）**：`cra2 eval` 读取 `eval/cases/*.json`（严格校验的声明式用例：任务、内联输入文件、脚本化模型响应、预期断言：JSON 结构、文件变更、findings 命中；trace 检查：工具调用约束、模型调用上限/无重复循环、审批请求/允许/拒绝与 headless 自动拒绝、max_rounds 收尾前缀事件与收尾调用禁用工具、关键提示消息内容、模型调用内容、逐文件独立会话数；契约：ReviewResult 严格 schema 与单一结果渲染、durable 事件 envelope/payload schema、tool.started/completed 一一配对；成本/缓存：tokens、cached tokens（未知不写 0）、cacheHitRate、耗时）；用真实 core + 确定性脚本化假模型执行，评测框架不发起网络请求（用例为可信配置，review 输入路径限制在临时工作区内；`request.allowExec` 仅用于 review 用例（默认 false），开启后按 `permissionMode`/headless 规则在临时工作区执行命令；agent 用例使用完整工具集（不读取 `allowExec`），命令受 `permissionMode`/`headless`/`approvalPolicy` 约束，cwd 限定临时工作区）；每用例默认 30s 超时中止；输出 JSON/Markdown 报告，失败用例退出码 1，用例文件/参数/重复 id 错误退出码 2；LLM Rubric 仅作可选非 CI 工具（v1 未接入）。
 - 质量门禁：`pnpm -r typecheck`、`pnpm -r lint`、`pnpm -r test` 全绿；禁止空测试集；提交前自测。
 - **pnpm 原生依赖构建**：pnpm 11 默认不执行依赖构建脚本；须在 `pnpm-workspace.yaml` 显式允许 `better-sqlite3`、`@vscode/ripgrep` 等原生依赖（pnpm 11 实际配置键为 `allowBuilds`，对应旧版 `onlyBuiltDependencies`），否则安装后二进制不可用；干净安装（`pnpm install --frozen-lockfile`）与构建演练已验证。
