@@ -16,3 +16,7 @@ Thumbs.db
 .turbo/
 *.ppt
 *.pptx
+
+# ZCode plugin pointer files (local harness artifacts)
+.v2c/
+.video_agent/
