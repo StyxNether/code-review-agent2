@@ -515,7 +515,7 @@ H2 在 H1 侧的主要风险集中在 **P0-2（类型/契约命名）** 与 **P1
 - [x] P1-8 文档交付完善（`7c306ec`/`e284717`：提交物/演示/备份包指引、版本 1.0.0 含 /api/health、本地引用清理）
 
 **收尾**
-- [x] 全量门禁绿（typecheck / lint / test 502 passed / build / test:e2e 3 passed / eval 9/9 / 离线安装通过）
+- [x] 全量门禁绿（typecheck / lint / test 503 passed / build / test:e2e 3 passed / eval 9/9 / 离线安装通过）
 - [ ] `docs/PROGRESS.md` 与 `docs/REVIEW.md` 已更新；commit 已推送；向用户输出总结与下一轮提示词
 
 ---
