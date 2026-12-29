@@ -1,0 +1,198 @@
+// Playwright fixture server: real Hono server + real core runtime with an
+// in-process scripted ChatModelPort (no network/API key needed).
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startServer } from '../packages/server/dist/index.js';
+
+const USAGE = { inputTokens: 120, outputTokens: 30, cachedTokens: 60 };
+const REVIEW_RESULT = {
+  files: [
+    {
+      file: 'buggy.py',
+      findings: [
+        {
+          severity: '严重',
+          location: 'buggy.py:1-2',
+          issue: '可能除以零',
+          suggestion: '检查分母后再相除',
+        },
+      ],
+      summary: '存在除零风险',
+    },
+  ],
+  summary: '发现 1 个严重问题',
+};
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isInternalMessage(content) {
+  const text = content.trimStart();
+  return (
+    text.startsWith('<agent_status') ||
+    text.startsWith('<environment') ||
+    text.startsWith('<memory_context') ||
+    text.startsWith('[系统') ||
+    text.startsWith('（')
+  );
+}
+
+function lastRealUserIndex(messages) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'user' && !isInternalMessage(message.content)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function createFakeModel() {
+  let toolCallCounter = 0;
+
+  function decide(messages) {
+    const isReview = messages.some(
+      (message) => message.role === 'system' && message.content.includes('代码审查助手'),
+    );
+    if (isReview) {
+      const text = JSON.stringify(REVIEW_RESULT);
+      return { kind: 'review', text };
+    }
+    const userIndex = lastRealUserIndex(messages);
+    const userText = userIndex >= 0 ? messages[userIndex].content : '';
+    const after = userIndex >= 0 ? messages.slice(userIndex + 1) : messages;
+    const toolMessages = after.filter((message) => message.role === 'tool');
+    if (toolMessages.length > 0) {
+      const toolText = toolMessages[toolMessages.length - 1].content;
+      if (toolText.includes('已写入 hello.txt')) {
+        return { kind: 'text', text: '已完成写入。' };
+      }
+      if (toolText.includes('审批被拒绝') || toolText.includes('已拒绝')) {
+        return { kind: 'text', text: '好的，已取消写入。' };
+      }
+      return { kind: 'text', text: '工具已执行。' };
+    }
+    if (userText.includes('xss-test')) {
+      return {
+        kind: 'text',
+        text: '**安全测试** <img src=x onerror="window.__xss=1"> [bad](javascript:window.__xss=2) <script>window.__xss=3</script>',
+      };
+    }
+    if (userText.includes('请创建 hello.txt')) {
+      toolCallCounter += 1;
+      return {
+        kind: 'tool',
+        text: '我先创建文件。',
+        toolCalls: [
+          {
+            id: `call_write_${String(toolCallCounter)}`,
+            name: 'write_file',
+            arguments: JSON.stringify({
+              path: 'hello.txt',
+              content: 'hello from e2e\n',
+              purpose: '创建示例文件',
+            }),
+          },
+        ],
+      };
+    }
+    if (userText.includes('总结')) {
+      return { kind: 'text', text: '已完成 hello.txt 的创建。' };
+    }
+    return { kind: 'text', text: `收到：${userText.slice(0, 40)}` };
+  }
+
+  function responseFor(plan) {
+    if (plan.kind === 'tool') {
+      return {
+        content: plan.text,
+        toolCalls: plan.toolCalls,
+        usage: USAGE,
+        finishReason: 'tool_calls',
+      };
+    }
+    return { content: plan.text, usage: USAGE, finishReason: 'stop' };
+  }
+
+  async function* streamImpl(messages) {
+    const plan = decide(messages);
+    if (plan.kind === 'review') {
+      const mid = Math.floor(plan.text.length / 2);
+      yield { type: 'text', delta: plan.text.slice(0, mid) };
+      yield { type: 'text', delta: plan.text.slice(mid) };
+      yield { type: 'done', response: responseFor(plan) };
+      return;
+    }
+    if (plan.kind === 'tool') {
+      yield { type: 'text', delta: plan.text };
+      yield { type: 'done', response: responseFor(plan) };
+      return;
+    }
+    const text = plan.text;
+    const chunkSize = Math.max(1, Math.ceil(text.length / 4));
+    // The summary reply streams slowly enough for the E2E suite to observe the
+    // ephemeral streaming bubble before the durable completion arrives.
+    const delayMs = text.includes('创建。') ? 140 : 20;
+    for (let offset = 0; offset < text.length; offset += chunkSize) {
+      yield { type: 'text', delta: text.slice(offset, offset + chunkSize) };
+      await sleep(delayMs);
+    }
+    yield { type: 'done', response: responseFor(plan) };
+  }
+
+  return {
+    modelRef: 'fixture/mock-model',
+    model: 'mock-model',
+    async invoke(messages) {
+      return responseFor(decide(messages));
+    },
+    stream(messages) {
+      return streamImpl(messages);
+    },
+  };
+}
+
+const root = mkdtempSync(path.join(tmpdir(), 'cra2-e2e-home-'));
+const home = path.join(root, 'home');
+mkdirSync(home, { recursive: true });
+const webDistDir = fileURLToPath(new URL('../packages/web/dist', import.meta.url));
+const port = Number(process.env.CRA2_E2E_PORT ?? '43127');
+const token = process.env.CRA2_E2E_TOKEN ?? 'e2e-token-123';
+
+const server = await startServer({
+  appHome: home,
+  env: { HOME: root, USERPROFILE: root },
+  token,
+  port,
+  webDistDir,
+  llm: createFakeModel(),
+  probe: async (resolved) => ({
+    status: 'ok',
+    detail: '',
+    model: resolved.model,
+    modelRef: resolved.modelRef,
+  }),
+  heartbeatMs: 15_000,
+});
+
+console.log(`[e2e] fixture server listening at ${server.url.replace(/token=.*/, 'token=***')}`);
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  try {
+    await server.close();
+  } catch {
+    // Ignore close errors during shutdown.
+  }
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => void shutdown());
+process.on('SIGINT', () => void shutdown());

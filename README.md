@@ -116,6 +116,7 @@ pnpm -r typecheck
 pnpm -r lint
 pnpm -r test
 pnpm -r build
+pnpm test:e2e   # Playwright 关键路径（使用本机 Chrome，假 LLM fixture，无真实网络）
 ```
 
 测试内禁止真实网络调用（LLM 一律 mock）。pnpm 11 需在根配置 `onlyBuiltDependencies` 允许 `better-sqlite3`、`@vscode/ripgrep` 等原生依赖构建（否则二进制不可用）。`AGENTS.md` 与 `docs/PROGRESS.md` 为本地维护的开发辅助文档，不随仓库分发。
@@ -123,9 +124,9 @@ pnpm -r build
 ## 路线图
 
 - [x] M0 脚手架与协议基线
-- [ ] M1 配置与 LLM
-- [ ] M2 工具引擎与权限（含 SQLite 基础层）
-- [ ] M3 上下文与记忆（含会话存储）
-- [ ] M4 Agent 运行时与审查
-- [ ] M5 服务端与 Web
+- [x] M1 配置与 LLM
+- [x] M2 工具引擎与权限（含 SQLite 基础层）
+- [x] M3 上下文与记忆（含会话存储）
+- [x] M4 Agent 运行时与审查
+- [x] M5 服务端与 Web
 - [ ] M6 CLI、评测与收尾（含引导/卸载）

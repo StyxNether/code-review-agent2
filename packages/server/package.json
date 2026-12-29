@@ -20,6 +20,9 @@
   },
   "dependencies": {
     "@cra2/core": "workspace:*",
-    "@cra2/protocol": "workspace:*"
+    "@cra2/protocol": "workspace:*",
+    "@hono/node-server": "2.2.0",
+    "hono": "5.0.6",
+    "zod": "4.6.7"
   }
 }

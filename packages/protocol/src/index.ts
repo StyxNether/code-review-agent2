@@ -1,3 +1,4 @@
+export * from './api.js';
 export * from './canonical-json.js';
 export * from './common.js';
 export * from './config.js';

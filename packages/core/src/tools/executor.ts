@@ -10,6 +10,7 @@ import { maskCredentialContent, maskSecrets } from '../permissions/redact.js';
 import { createMessage, isAbortSignal } from '../util/abort.js';
 import type { PermissionMode } from '@cra2/protocol';
 import type { EnvInput } from '../command/env.js';
+import { parsePatch } from '../files/patch-parser.js';
 import type { ReadTracker } from '../files/read-tracker.js';
 import type { MemoryPort } from '../memory/types.js';
 import type {
@@ -82,6 +83,8 @@ interface PathContext {
   command?: string;
   cwd?: string;
   purpose?: string;
+  /** True when target paths could not be determined and masking must be conservative. */
+  credentialFallback?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -94,7 +97,7 @@ function formatIssues(error: ZodError): string {
     .join('; ');
 }
 
-function summarizeArgs(rawArgs: unknown): string {
+function summarizeArgs(rawArgs: unknown, credential = false): string {
   let serialized: string;
   try {
     serialized = JSON.stringify(rawArgs ?? {});
@@ -102,7 +105,8 @@ function summarizeArgs(rawArgs: unknown): string {
     serialized = String(rawArgs);
   }
   const masked = maskSecrets(serialized);
-  return masked.length > 400 ? `${masked.slice(0, 400)}…` : masked;
+  const safe = credential ? maskCredentialContent(masked) : masked;
+  return safe.length > 400 ? `${safe.slice(0, 400)}…` : safe;
 }
 
 function extractPathContext(
@@ -122,6 +126,7 @@ function extractPathContext(
     }
   };
   const purpose = typeof args.purpose === 'string' && args.purpose !== '' ? maskSecrets(args.purpose) : undefined;
+  let credentialFallback = false;
 
   switch (tool.name) {
     case 'read_file':
@@ -139,6 +144,18 @@ function extractPathContext(
     }
     case 'apply_patch': {
       push('.');
+      try {
+        const parsed = parsePatch(typeof args.patch === 'string' ? args.patch : '');
+        for (const operation of parsed.operations) {
+          push(operation.path);
+          if (operation.kind === 'update' && operation.moveTo !== undefined) {
+            push(operation.moveTo);
+          }
+        }
+      } catch {
+        // An unparseable patch cannot be pre-classified safely; mask conservatively.
+        credentialFallback = true;
+      }
       break;
     }
     case 'run_command': {
@@ -155,7 +172,11 @@ function extractPathContext(
     default:
       break;
   }
-  return { paths, ...(purpose !== undefined ? { purpose } : {}) };
+  return {
+    paths,
+    ...(purpose !== undefined ? { purpose } : {}),
+    ...(credentialFallback ? { credentialFallback: true } : {}),
+  };
 }
 
 function buildApprovalPreview(tool: ToolDef<unknown>, rawArgs: unknown): ApprovalPreview | undefined {
@@ -369,7 +390,6 @@ export function createToolExecutor(options: ToolExecutorOptions = {}): ToolExecu
       throwIfAborted(request.signal);
       const startedAt = now();
       const pathContext = extractPathContext(request.tool, request.rawArgs, request.workspace);
-      const argsSummary = summarizeArgs(request.rawArgs);
       const rawCommand =
         isRecord(request.rawArgs) && typeof request.rawArgs.command === 'string'
           ? request.rawArgs.command
@@ -386,7 +406,10 @@ export function createToolExecutor(options: ToolExecutorOptions = {}): ToolExecu
         }
       }
       const credential =
-        pathContext.paths.some((item) => item.credential) || commandTouchesCredential;
+        pathContext.paths.some((item) => item.credential) ||
+        commandTouchesCredential ||
+        pathContext.credentialFallback === true;
+      const argsSummary = summarizeArgs(request.rawArgs, credential);
 
       await request.emitDurable({
         type: 'tool.started',
@@ -599,10 +622,14 @@ export function createToolExecutor(options: ToolExecutorOptions = {}): ToolExecu
           ...(request.emitEphemeral !== undefined
             ? {
                 onOutput: (stream: 'stdout' | 'stderr', delta: string) => {
+                  const maskedDelta = maskSecrets(delta);
                   request.emitEphemeral?.({
                     type: 'tool.delta',
                     toolCallId: request.toolCallId,
-                    data: { stream, delta },
+                    data: {
+                      stream,
+                      delta: credential ? maskCredentialContent(maskedDelta) : maskedDelta,
+                    },
                   });
                 },
               }

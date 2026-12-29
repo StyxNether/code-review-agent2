@@ -27,7 +27,7 @@ function collectTsFiles(dir: string): string[] {
         continue;
       }
       files.push(...collectTsFiles(fullPath));
-    } else if (entry.isFile() && entry.name.endsWith('.ts')) {
+    } else if (entry.isFile() && (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx'))) {
       files.push(fullPath);
     }
   }

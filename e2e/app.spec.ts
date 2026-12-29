@@ -1,0 +1,230 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { expect, test } from '@playwright/test';
+
+const TOKEN = 'e2e-token-123';
+
+test('critical path: onboarding → chat stream/tool/approval → diff → model switch → review → memory → settings', async ({
+  page,
+}) => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'cra2-e2e-ws-'));
+  writeFileSync(path.join(workspace, 'buggy.py'), 'def divide(a, b):\n    return a / b\n');
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  const dialogs: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(String(error)));
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on('dialog', (dialog) => {
+    dialogs.push(dialog.message());
+    void dialog.dismiss();
+  });
+
+  await page.goto(`/?token=${TOKEN}`);
+
+  // --- Onboarding wizard ---
+  await expect(page.getByTestId('onboarding')).toBeVisible();
+  await expect(page.getByTestId('onboarding-preset')).toHaveValue('deepseek');
+  await page.getByTestId('onboarding-next').click();
+
+  await page.getByTestId('onboarding-key').fill('sk-e2e-test-key-123456');
+  await page.getByLabel(/明文保存在 models\.json/).check();
+  await page.getByTestId('onboarding-next').click();
+
+  await expect(page.getByTestId('onboarding-model')).toHaveValue('deepseek-flash');
+  await page.getByTestId('onboarding-next').click();
+
+  await page.getByTestId('onboarding-test').click();
+  await expect(page.getByTestId('probe-result')).toContainText('连通性测试通过');
+  await page.getByTestId('onboarding-finish').click();
+  await expect(page.getByTestId('onboarding')).toHaveCount(0);
+  await expect(page.getByTestId('empty-chat-page')).toBeVisible();
+
+  // --- Add workspace & create session ---
+  await page.getByLabel('工作区目录路径').fill(workspace);
+  await page.getByRole('button', { name: '添加工作区' }).click();
+  await expect(page.getByLabel('当前工作区')).not.toHaveValue('');
+  await page.getByTestId('new-session').click();
+  await expect(page.getByTestId('chat-view')).toBeVisible();
+  await expect(page.getByLabel('模型选择')).toHaveValue('DeepSeek/deepseek-flash');
+  await expect(page.getByLabel('权限模式')).toHaveValue('ask');
+
+  // --- Send message → tool approval → write file → diff ---
+  await page.getByLabel('消息输入').fill('请创建 hello.txt 并写入内容');
+  await page.getByTestId('send-button').click();
+  await expect(page.getByTestId('message-user').first()).toContainText('请创建 hello.txt');
+
+  const modal = page.getByTestId('approval-modal');
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText('写入文件');
+  await expect(modal).toContainText('创建示例文件');
+  await expect(modal).toContainText('hello from e2e');
+  await page.getByTestId('approval-allow').click();
+  await expect(modal).toHaveCount(0);
+
+  await expect(page.getByTestId('message-assistant').last()).toContainText('已完成写入。');
+  const toolCard = page.getByTestId('tool-card').first();
+  await expect(toolCard).toContainText('写入文件');
+  await expect(toolCard).toContainText('成功');
+  expect(existsSync(path.join(workspace, 'hello.txt'))).toBe(true);
+  expect(readFileSync(path.join(workspace, 'hello.txt'), 'utf8')).toBe('hello from e2e\n');
+
+  const rightPanel = page.getByTestId('right-panel');
+  await expect(rightPanel).toContainText('变更与回滚');
+  await expect(rightPanel).toContainText('hello.txt');
+  await rightPanel.locator('summary', { hasText: 'hello.txt' }).click();
+  await expect(rightPanel.locator('.change-item .diff-preview').first()).toContainText('+hello from e2e');
+  await expect(rightPanel).toContainText('模型调用');
+  await expect(rightPanel).toContainText('缓存命中');
+
+  // --- Model switch keeps history ---
+  await page.getByLabel('模型选择').selectOption('DeepSeek/deepseek-v4-pro');
+  await expect(page.getByLabel('模型选择')).toHaveValue('DeepSeek/deepseek-v4-pro');
+  await expect(page.getByRole('status').first()).toContainText('已切换模型');
+  await expect(page.getByTestId('message-user').first()).toContainText('请创建 hello.txt');
+
+  await page.getByLabel('消息输入').fill('总结已完成的工作');
+  await page.getByTestId('send-button').click();
+  await expect(page.getByTestId('message-user').last()).toContainText('总结已完成的工作');
+  // Ephemeral streaming bubble appears before the durable assistant message.
+  await expect(page.getByTestId('message-streaming')).toBeVisible();
+  await expect(page.getByTestId('message-assistant').last()).toContainText('已完成 hello.txt 的创建。');
+  await expect(page.getByTestId('message-streaming')).toHaveCount(0);
+
+  // --- Sanitized Markdown rendering (no XSS) ---
+  await page.getByLabel('消息输入').fill('xss-test');
+  await page.getByTestId('send-button').click();
+  await expect(page.getByTestId('message-assistant').last()).toContainText('安全测试');
+  expect(await page.evaluate(() => (window as unknown as { __xss?: unknown }).__xss)).toBeUndefined();
+  expect(dialogs).toEqual([]);
+  await expect(page.locator('img')).toHaveCount(0);
+
+  // --- Export download ---
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: '导出 MD' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/\.md$/);
+
+  // --- Review page ---
+  await page.getByRole('button', { name: '代码审查', exact: true }).click();
+  await expect(page.getByTestId('review-page')).toBeVisible();
+  await expect(page.getByLabel('审查工作区')).not.toHaveValue('');
+  await expect(page.getByTestId('review-allow-exec')).not.toBeChecked();
+  await page.getByLabel('审查路径').fill('buggy.py');
+  await page.getByTestId('review-run').click();
+  const reviewResult = page.getByTestId('review-result');
+  await expect(reviewResult).toBeVisible();
+  await expect(reviewResult).toContainText('发现 1 个严重问题');
+  await expect(page.getByTestId('finding').first()).toContainText('可能除以零');
+  await expect(page.getByTestId('finding').first()).toContainText('严重');
+  await page.getByRole('button', { name: '查看 Markdown' }).click();
+  await expect(page.locator('.report-preview')).toContainText('# 代码审查报告');
+  await page.getByRole('button', { name: '查看 JSON' }).click();
+  await expect(page.locator('.report-preview')).toContainText('"severity": "严重"');
+
+  // --- Memory page ---
+  await page.getByRole('button', { name: '记忆', exact: true }).click();
+  await expect(page.getByTestId('memory-page')).toBeVisible();
+  await page.getByLabel('新记忆内容').fill('E2E 使用 pnpm 管理依赖');
+  await page.getByLabel('新记忆证据').fill('端到端测试');
+  await page.getByRole('button', { name: '写入记忆' }).click();
+  await expect(page.getByTestId('memory-card').first()).toContainText('E2E 使用 pnpm 管理依赖');
+  await page.getByLabel('搜索记忆').fill('pnpm');
+  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  await expect(page.getByTestId('memory-search-result')).toContainText('命中 1 条');
+
+  // --- Settings page ---
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await expect(page.getByTestId('settings-page')).toBeVisible();
+  await expect(page.getByTestId('settings-page')).toContainText('API Key：已配置');
+  await expect(page.getByTestId('settings-page')).not.toContainText('sk-e2e-test-key-123456');
+  await page.getByLabel('默认权限模式').selectOption('auto');
+  await page.getByLabel('命令超时').fill('30000');
+  await page.getByTestId('settings-save').click();
+  await expect(page.getByText('设置已保存')).toBeVisible();
+  const config = await page.evaluate(async () => {
+    const response = await fetch('/api/config');
+    return (await response.json()) as {
+      settings: { permissionMode: string; command: { timeoutMs: number } };
+      models: { providers: Array<{ api_key_masked?: string }> };
+    };
+  });
+  expect(config.settings.permissionMode).toBe('auto');
+  expect(config.settings.command.timeoutMs).toBe(30000);
+  expect(JSON.stringify(config)).not.toContain('sk-e2e-test-key-123456');
+
+  // --- Files & Help pages ---
+  await page.getByRole('button', { name: '文件浏览', exact: true }).click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await page.getByRole('button', { name: '加载目录', exact: true }).click();
+  await expect(page.getByTestId('file-tree')).toContainText('hello.txt');
+  await page.getByRole('button', { name: 'hello.txt', exact: true }).click();
+  await expect(page.getByTestId('file-content')).toContainText('hello from e2e');
+
+  await page.getByRole('button', { name: '帮助', exact: true }).click();
+  await expect(page.getByTestId('help-page')).toBeVisible();
+  await expect(page.getByTestId('help-page')).toContainText('权限模式');
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('denying an approval reports the reason back to the model without writing files', async ({
+  page,
+}) => {
+  await page.goto(`/?token=${TOKEN}`);
+  await expect(page.getByTestId('empty-chat-page').or(page.getByTestId('chat-view'))).toBeVisible();
+  const workspacePath = await page.evaluate(async () => {
+    const response = await fetch('/api/bootstrap');
+    const data = (await response.json()) as { workspaces: Array<{ path: string }> };
+    return data.workspaces[0]?.path ?? '';
+  });
+  expect(workspacePath).not.toBe('');
+  const target = path.join(workspacePath, 'hello.txt');
+  if (existsSync(target)) {
+    rmSync(target);
+  }
+
+  await page.getByTestId('new-session').click();
+  await expect(page.getByTestId('chat-view')).toBeVisible();
+  // New sessions inherit the updated default permission (auto) from the first
+  // test; switch this session to ask to force a per-write approval.
+  page.once('dialog', (dialog) => {
+    void dialog.accept();
+  });
+  await page.getByLabel('权限模式').selectOption('ask');
+  await expect(page.getByLabel('权限模式')).toHaveValue('ask');
+
+  await page.getByLabel('消息输入').fill('请创建 hello.txt 并写入内容');
+  await page.getByTestId('send-button').click();
+  const modal = page.getByTestId('approval-modal');
+  await expect(modal).toBeVisible();
+  await page.getByLabel('拒绝原因（可选，会返回给模型）').fill('不要写入该文件');
+  await page.getByTestId('approval-deny').click();
+  await expect(modal).toHaveCount(0);
+
+  await expect(page.getByTestId('message-assistant').last()).toContainText('好的，已取消写入。');
+  expect(existsSync(target)).toBe(false);
+  const toolCard = page.getByTestId('tool-card').first();
+  await expect(toolCard).toContainText('失败');
+  await toolCard.locator('summary').click();
+  await expect(toolCard).toContainText('审批被拒绝：不要写入该文件');
+});
+
+test('CSP headers and no inline scripts', async ({ page }) => {
+  const response = await page.goto(`/?token=${TOKEN}`);
+  expect(response).not.toBeNull();
+  const headers = response?.headers() ?? {};
+  const csp = headers['content-security-policy'] ?? '';
+  expect(csp).toContain("default-src 'self'");
+  expect(csp).toContain("script-src 'self'");
+  expect(csp).toContain("object-src 'none'");
+  expect(headers['x-content-type-options']).toBe('nosniff');
+  expect(headers['x-frame-options']).toBe('DENY');
+  expect(await page.locator('script:not([src])').count()).toBe(0);
+});

@@ -1,7 +1,12 @@
 import path from 'node:path';
 import type { ContextBuilder } from '../context/builder.js';
 import { buildRequest, compactHistory, fingerprint } from '../context/builder.js';
-import { createConfigService, type ConfigService, type ResolvedModel } from '../config/service.js';
+import {
+  createConfigService,
+  type ConfigService,
+  type EnvVarWriterPort,
+  type ResolvedModel,
+} from '../config/service.js';
 import type { EnvInput } from '../command/env.js';
 import { createModel as createLlmModel, type ChatModelPort } from '../llm/model.js';
 import { probe, type ProbeResult } from '../llm/probe.js';
@@ -36,6 +41,8 @@ export interface CoreOptions {
   env?: Record<string, string | undefined>;
   clock?: () => Date;
   fetch?: typeof fetch;
+  /** Optional OS-level env persistence hooks for env-stored API keys (server/CLI). */
+  envWriter?: EnvVarWriterPort;
 }
 
 export type PermissionEngineFactory = (
@@ -96,6 +103,7 @@ export async function createCore(options: CoreOptions): Promise<CoreRuntime> {
     appHome,
     ...(options.envPrefix !== undefined ? { envPrefix: options.envPrefix } : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),
+    ...(options.envWriter !== undefined ? { envWriter: options.envWriter } : {}),
     clock,
   });
   const dataDir = config.paths.dataDir;
