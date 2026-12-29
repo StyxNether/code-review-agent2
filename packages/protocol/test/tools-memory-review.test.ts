@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest';
+import {
+  FileChangeSchema,
+  MemoryEntrySchema,
+  ReadFileInfoSchema,
+  ReadRangeSchema,
+  ReviewResultSchema,
+  ToolKindSchema,
+  ToolResultSchema,
+} from '../src/index.js';
+
+const memory = {
+  id: 'mem_1',
+  scope: 'project',
+  projectId: 'proj_1',
+  kind: 'semantic',
+  key: 'project.package-manager',
+  content: '使用 pnpm 管理依赖。',
+  evidence: ['file:package.json'],
+  status: 'active',
+  importance: 0.8,
+  createdAt: '2026-12-29T10:00:00.000Z',
+  updatedAt: '2026-12-29T10:00:00.000Z',
+  accessCount: 0,
+};
+
+describe('tool DTO schemas', () => {
+  it('parses ToolResult and allows metadata extensions', () => {
+    const result = ToolResultSchema.parse({
+      ok: true,
+      content: 'ok',
+      truncated: false,
+      metadata: {
+        files: [{ path: 'a.ts', kind: 'update', addedLines: 2, removedLines: 1 }],
+        exitCode: 0,
+        durationMs: 12.5,
+        extra: 'kept',
+      },
+    });
+    expect(result.metadata?.exitCode).toBe(0);
+    expect(result.metadata?.files?.[0]?.path).toBe('a.ts');
+  });
+
+  it('validates file changes, read ranges, and read metadata', () => {
+    expect(FileChangeSchema.safeParse({ path: 'a.ts', kind: 'create' }).success).toBe(true);
+    expect(FileChangeSchema.safeParse({ path: 'a.ts', kind: 'rename' }).success).toBe(false);
+    expect(ReadRangeSchema.parse({ path: 'a.ts' })).toEqual({ path: 'a.ts', offset: 1, limit: 2000 });
+    expect(ReadRangeSchema.safeParse({ path: 'a.ts', limit: 2001 }).success).toBe(false);
+    expect(
+      ReadFileInfoSchema.parse({
+        totalLines: 100,
+        startLine: 1,
+        endLine: 100,
+        truncated: false,
+        nextOffset: 101,
+        encoding: 'utf-8',
+      }).nextOffset,
+    ).toBe(101);
+    expect(ToolKindSchema.safeParse('mutate').success).toBe(true);
+    expect(ToolKindSchema.safeParse('admin').success).toBe(false);
+  });
+});
+
+describe('memory entry schema', () => {
+  it('parses valid project and user entries', () => {
+    expect(MemoryEntrySchema.parse(memory).accessCount).toBe(0);
+    const userEntry = { ...memory, id: 'mem_2', scope: 'user', projectId: undefined };
+    expect(MemoryEntrySchema.parse(userEntry).scope).toBe('user');
+  });
+
+  it('rejects project entries without projectId, overlong content, and bad importance', () => {
+    const { projectId: _projectId, ...withoutProject } = memory;
+    expect(MemoryEntrySchema.safeParse(withoutProject).success).toBe(false);
+    expect(MemoryEntrySchema.safeParse({ ...memory, content: 'x'.repeat(1001) }).success).toBe(false);
+    expect(MemoryEntrySchema.safeParse({ ...memory, importance: 1.2 }).success).toBe(false);
+    expect(MemoryEntrySchema.safeParse({ ...memory, status: 'deleted' }).success).toBe(false);
+  });
+});
+
+describe('review result schema', () => {
+  it('parses findings and defaults uncertain to false', () => {
+    const result = ReviewResultSchema.parse({
+      files: [
+        {
+          file: 'a.py',
+          findings: [
+            { severity: '严重', location: 'a.py:42', issue: '未处理除以零', suggestion: '检查分母' },
+            { severity: '建议', location: 'a.py:1', issue: '缺少注释', suggestion: '补充说明', uncertain: true },
+          ],
+          summary: '存在严重问题',
+        },
+      ],
+      summary: '共 1 个文件',
+    });
+    expect(result.files[0]?.findings[0]?.uncertain).toBe(false);
+    expect(result.files[0]?.findings[1]?.uncertain).toBe(true);
+  });
+
+  it('rejects invalid severity, empty issue/location, and missing summary', () => {
+    const validFinding = { severity: '一般', location: 'a.py:1', issue: 'x', suggestion: 'y' };
+    expect(
+      ReviewResultSchema.safeParse({
+        files: [{ file: 'a.py', findings: [{ ...validFinding, severity: 'critical' }], summary: '' }],
+        summary: '',
+      }).success,
+    ).toBe(false);
+    expect(
+      ReviewResultSchema.safeParse({
+        files: [{ file: 'a.py', findings: [{ ...validFinding, issue: '' }], summary: '' }],
+        summary: '',
+      }).success,
+    ).toBe(false);
+    expect(
+      ReviewResultSchema.safeParse({
+        files: [{ file: 'a.py', findings: [{ ...validFinding, location: '' }], summary: '' }],
+        summary: '',
+      }).success,
+    ).toBe(false);
+    expect(ReviewResultSchema.safeParse({ files: [] }).success).toBe(false);
+  });
+});
