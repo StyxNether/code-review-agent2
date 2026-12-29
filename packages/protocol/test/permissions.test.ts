@@ -77,4 +77,17 @@ describe('permission schemas', () => {
       PermissionRuleSchema.safeParse({ tools: [], effect: 'deny', scope: 'global' }).success,
     ).toBe(false);
   });
+
+  it('accepts explicit outside-workspace and credential rule flags', () => {
+    expect(
+      PermissionRuleSchema.safeParse({ outsideWorkspace: true, effect: 'allow', scope: 'session' }).success,
+    ).toBe(true);
+    expect(
+      PermissionRuleSchema.safeParse({ credential: true, tools: ['read_file'], effect: 'allow', scope: 'session' })
+        .success,
+    ).toBe(true);
+    expect(
+      PermissionRuleSchema.safeParse({ outsideWorkspace: false, effect: 'allow', scope: 'session' }).success,
+    ).toBe(false);
+  });
 });

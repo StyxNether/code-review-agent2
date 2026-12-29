@@ -48,10 +48,17 @@ function parseSettingsOrThrow(input: unknown): Settings {
   return parsed.data;
 }
 
-/** Validates and atomically writes `settings.json` (previous file kept as `.bak`). */
+/**
+ * Validates and atomically writes `settings.json` (previous file kept as
+ * `.bak`). Only explicitly provided fields are persisted so schema defaults do
+ * not mask environment fallbacks (e.g. `CRA2_EXEC_TIMEOUT`).
+ */
 export function writeSettings(paths: ConfigPaths, input: unknown): Settings {
   const settings = parseSettingsOrThrow(input);
-  writeJsonFileAtomic(paths.settingsPath, settings);
+  if (!isPlainObject(input)) {
+    throw new ConfigError('settings 写入必须是对象', 'invalid_settings');
+  }
+  writeJsonFileAtomic(paths.settingsPath, input);
   return settings;
 }
 
@@ -60,8 +67,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Deep-merges a partial settings patch onto the current valid file (or schema
- * defaults when the file is missing/invalid), then validates and writes.
+ * Deep-merges a partial settings patch onto the current valid raw file (or an
+ * empty object when missing), then validates and writes.
  */
 export function updateSettings(paths: ConfigPaths, patch: unknown): Settings {
   if (!isPlainObject(patch)) {
@@ -74,7 +81,9 @@ export function updateSettings(paths: ConfigPaths, patch: unknown): Settings {
       'invalid_settings',
     );
   }
-  const current = loaded.settings;
+  const raw = readJsonFile(paths.settingsPath);
+  const current: Record<string, unknown> =
+    raw.exists && raw.error === undefined && isPlainObject(raw.data) ? { ...raw.data } : {};
   const candidate: Record<string, unknown> = { ...current };
   for (const [key, value] of Object.entries(patch)) {
     const existing = candidate[key];

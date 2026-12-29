@@ -14,6 +14,7 @@ import {
   type ProviderPresetModel,
 } from '@cra2/protocol';
 import { ConfigError } from './errors.js';
+import { readJsonFile } from './file-io.js';
 import {
   EnvVarNameSchema,
   loadEnvVars,
@@ -155,6 +156,11 @@ export interface ConfigService {
   importLegacy(options?: { overwrite?: boolean }): LegacyImportResult;
   /** `CRA2_EXEC_TIMEOUT` in seconds (legacy `CRA_EXEC_TIMEOUT` fallback), or undefined if unset. */
   getExecTimeoutSeconds(): number | undefined;
+  /**
+   * `settings.json` `command.timeoutMs` only when explicitly present in the
+   * file (schema defaults must not mask `CRA2_EXEC_TIMEOUT`).
+   */
+  getExplicitCommandTimeoutMs(): number | undefined;
   /** `CRA2_MAX_CONTEXT_TOKENS` (default 100000). */
   getMaxContextTokens(): number;
   /** `CRA2_PORT` when set (1-65535), otherwise undefined for a random port. */
@@ -779,6 +785,26 @@ class ConfigServiceImpl implements ConfigService {
 
   getExecTimeoutSeconds(): number | undefined {
     return this.envInt('EXEC_TIMEOUT', 1);
+  }
+
+  getExplicitCommandTimeoutMs(): number | undefined {
+    const read = readJsonFile(this.paths.settingsPath);
+    if (!read.exists || read.error !== undefined) {
+      return undefined;
+    }
+    const data = read.data;
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+      return undefined;
+    }
+    const command = (data as Record<string, unknown>).command;
+    if (typeof command !== 'object' || command === null || Array.isArray(command)) {
+      return undefined;
+    }
+    const timeoutMs = (command as Record<string, unknown>).timeoutMs;
+    if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      return Math.floor(timeoutMs);
+    }
+    return undefined;
   }
 
   getMaxContextTokens(): number {

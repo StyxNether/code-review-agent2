@@ -1,5 +1,8 @@
 packages:
   - 'packages/*'
+allowBuilds:
+  better-sqlite3: true
+  '@vscode/ripgrep': true
 minimumReleaseAgeExclude:
   - '@typescript-eslint/eslint-plugin@8.79.0'
   - '@typescript-eslint/parser@8.79.0'
