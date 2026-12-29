@@ -104,7 +104,7 @@ export function registerReviewAndMemoryRoutes(app: Hono, ctx: ServerContext): vo
         throw new ApiError(422, 'cwd_not_found', `cwd 不存在：${body.cwd}`);
       }
       const realCwd = safeRealpath(body.cwd);
-      const authorized = ctx.storage.workspaces
+      const authorized = ctx.workspaces
         .list()
         .some((record) => pathKey(safeRealpath(record.pathReal || record.path)) === pathKey(realCwd));
       if (!authorized) {
@@ -133,7 +133,7 @@ export function registerReviewAndMemoryRoutes(app: Hono, ctx: ServerContext): vo
       ...(body.maxRounds !== undefined ? { maxRounds: body.maxRounds } : {}),
     });
     const review =
-      ctx.storage.reviews.get(result.reviewId) ?? ctx.storage.reviews.getByRunId(result.runId);
+      ctx.readModel.getReview(result.reviewId) ?? ctx.readModel.getReviewByRunId(result.runId);
     if (review === undefined) {
       throw new ApiError(500, 'review_record_missing', '审查结果记录缺失');
     }
@@ -157,7 +157,7 @@ export function registerReviewAndMemoryRoutes(app: Hono, ctx: ServerContext): vo
       }
       kind = parsed.data;
     }
-    const reviews = ctx.storage.reviews.list({
+    const reviews = ctx.readModel.listReviews({
       ...(sessionId !== undefined && sessionId !== '' ? { sessionId } : {}),
       ...(kind !== undefined ? { kind } : {}),
     });
@@ -166,7 +166,7 @@ export function registerReviewAndMemoryRoutes(app: Hono, ctx: ServerContext): vo
 
   app.get('/api/reviews/:runId', (c: Context) => {
     const runId = requireParam(c, 'runId');
-    const review = ctx.storage.reviews.getByRunId(runId);
+    const review = ctx.readModel.getReviewByRunId(runId);
     if (review === undefined) {
       throw new ApiError(404, 'review_not_found', `审查记录不存在：${runId}`);
     }
@@ -175,7 +175,7 @@ export function registerReviewAndMemoryRoutes(app: Hono, ctx: ServerContext): vo
 
   app.get('/api/reviews/:runId/report', (c: Context) => {
     const runId = requireParam(c, 'runId');
-    const review = ctx.storage.reviews.getByRunId(runId);
+    const review = ctx.readModel.getReviewByRunId(runId);
     if (review === undefined) {
       throw new ApiError(404, 'review_not_found', `审查记录不存在：${runId}`);
     }

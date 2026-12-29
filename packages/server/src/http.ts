@@ -169,7 +169,7 @@ export function parseNonNegativeInt(value: string | undefined, name: string): nu
 }
 
 export function requireWorkspaceRecord(ctx: ServerContext, workspaceId: string): WorkspaceRecord {
-  const record = ctx.storage.workspaces.get(workspaceId);
+  const record = ctx.workspaces.get(workspaceId);
   if (record === undefined) {
     throw new ApiError(404, 'workspace_not_found', `工作区不存在：${workspaceId}`);
   }

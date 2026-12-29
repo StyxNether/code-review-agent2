@@ -26,7 +26,6 @@ import { ApiError } from '../errors.js';
 import { parseWith, readJsonBody, requireParam, requireWorkspaceRecord } from '../http.js';
 import { createDurableOrderer, formatDurableSse, formatEphemeralSse } from '../sse.js';
 import {
-  computeSessionChanges,
   toEventEnvelope,
   toMessageDto,
   toRunDto,
@@ -36,7 +35,7 @@ import {
 } from '../views.js';
 
 function requireSession(ctx: ServerContext, sessionId: string): SessionRecord {
-  const session = ctx.storage.sessions.getSession(sessionId);
+  const session = ctx.sessionService.getSession(sessionId);
   if (session === undefined) {
     throw new ApiError(404, 'session_not_found', `会话不存在：${sessionId}`);
   }
@@ -44,7 +43,7 @@ function requireSession(ctx: ServerContext, sessionId: string): SessionRecord {
 }
 
 function lastEventSeq(ctx: ServerContext, sessionId: string): number {
-  return ctx.storage.sessions.listEvents(sessionId).at(-1)?.seq ?? 0;
+  return ctx.readModel.latestEventSeq(sessionId);
 }
 
 function validateModelRef(ctx: ServerContext, modelRef: string): void {
@@ -67,22 +66,24 @@ function validateModelRef(ctx: ServerContext, modelRef: string): void {
   }
 }
 
-function buildSessionDetail(ctx: ServerContext, session: SessionRecord): SessionDetailResponse {
-  const workspaceRecord =
-    session.workspaceId !== undefined ? ctx.storage.workspaces.get(session.workspaceId) : undefined;
+function buildSessionDetail(ctx: ServerContext, sessionId: string): SessionDetailResponse {
+  const detail = ctx.readModel.getSessionDetail(sessionId);
+  if (detail === undefined) {
+    throw new ApiError(404, 'session_not_found', `会话不存在：${sessionId}`);
+  }
   return {
-    session: toSessionDto(session),
-    ...(workspaceRecord !== undefined ? { workspace: toWorkspaceDto(workspaceRecord) } : {}),
-    messages: ctx.storage.sessions.listMessages(session.id).map(toMessageDto),
-    turns: ctx.storage.sessions.listTurns(session.id).map(toTurnDto),
-    runs: ctx.storage.sessions.listRuns(session.id).map(toRunDto),
-    usage: ctx.storage.sessions.summarizeUsage({ sessionId: session.id }),
-    callUsage: ctx.storage.sessions.listCallUsage(session.id),
-    snapshots: ctx.storage.sessions.listSnapshots(session.id),
-    pendingApprovals: ctx.storage.approvals.list({ status: 'pending', sessionId: session.id }),
-    reviews: ctx.storage.reviews.list({ sessionId: session.id }),
-    changes: computeSessionChanges(ctx, session.id),
-    maxContextTokens: ctx.context.effectiveMaxContextTokens(session.id),
+    session: toSessionDto(detail.session),
+    ...(detail.workspace !== undefined ? { workspace: toWorkspaceDto(detail.workspace) } : {}),
+    messages: detail.messages.map(toMessageDto),
+    turns: detail.turns.map(toTurnDto),
+    runs: detail.runs.map(toRunDto),
+    usage: detail.usage,
+    callUsage: detail.callUsage,
+    snapshots: detail.snapshots,
+    pendingApprovals: detail.pendingApprovals,
+    reviews: detail.reviews,
+    changes: detail.changes,
+    maxContextTokens: ctx.context.effectiveMaxContextTokens(sessionId),
   };
 }
 
@@ -96,7 +97,7 @@ function userMessageSeqForTurn(ctx: ServerContext, turn: { userMessageId?: strin
   if (turn.userMessageId === undefined) {
     return 0;
   }
-  return ctx.storage.sessions.getMessage(turn.userMessageId)?.seq ?? 0;
+  return ctx.readModel.getMessage(turn.userMessageId)?.seq ?? 0;
 }
 
 /** Session CRUD, chat messages, SSE stream, undo/cancel, export and approvals. */
@@ -130,8 +131,7 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
   });
 
   app.get('/api/sessions/:id', (c: Context) => {
-    const session = requireSession(ctx, requireParam(c, 'id'));
-    return c.json(buildSessionDetail(ctx, session));
+    return c.json(buildSessionDetail(ctx, requireParam(c, 'id')));
   });
 
   app.patch('/api/sessions/:id', async (c: Context) => {
@@ -154,23 +154,16 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
         session = (await ctx.sessionService.setArchived(sessionId, body.archived)) ?? session;
       }
       if (body.permissionMode !== undefined && body.permissionMode !== session.permissionMode) {
-        const from = session.permissionMode;
-        const to = body.permissionMode;
-        session =
-          (await ctx.storage.database.writeTransaction(async () => {
-            const updated = await ctx.storage.sessions.updateSession(sessionId, { permissionMode: to });
-            await ctx.storage.sessions.appendEvent(sessionId, {
-              type: 'permission.mode_changed',
-              data: { from, to, changedBy: 'user' },
-            });
-            return updated;
-          })) ?? session;
-        const runtime = ctx.getAgent(sessionId);
-        if (runtime !== undefined) {
-          try {
-            runtime.permission.setMode(sessionId, from, to, 'user');
-          } catch {
-            // Audit-only bookkeeping; session state is already persisted.
+        const switched = await ctx.sessionService.switchPermissionMode(sessionId, body.permissionMode);
+        if (switched !== undefined) {
+          session = switched.session;
+          const runtime = ctx.getAgent(sessionId);
+          if (runtime !== undefined) {
+            try {
+              runtime.permission.setMode(sessionId, switched.from, switched.to, 'user');
+            } catch {
+              // Audit-only bookkeeping; session state is already persisted.
+            }
           }
         }
       }
@@ -199,7 +192,7 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
       throw new ApiError(409, 'session_deleting', '会话正在删除');
     }
     const runtime = ctx.getAgent(sessionId);
-    if (runtime?.agent.getActiveRunId() !== undefined || ctx.storage.sessions.findRunningRun(sessionId) !== undefined) {
+    if (runtime?.agent.getActiveRunId() !== undefined || ctx.readModel.findRunningRun(sessionId) !== undefined) {
       throw new ApiError(409, 'run_active', '运行进行中，不能删除会话');
     }
     ctx.markSessionDeleting(sessionId);
@@ -228,7 +221,7 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
     }
 
     if (body.clientMessageId !== undefined) {
-      const existing = ctx.storage.sessions.getTurnByClientMessageId(sessionId, body.clientMessageId);
+      const existing = ctx.readModel.getTurnByClientMessageId(sessionId, body.clientMessageId);
       if (existing !== undefined) {
         const response: SendMessageResponse = {
           runId: existing.runId ?? '',
@@ -242,7 +235,7 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
     const runtime = ctx.getOrCreateAgent(sessionId);
     if (
       runtime.agent.getActiveRunId() !== undefined ||
-      ctx.storage.sessions.findRunningRun(sessionId) !== undefined
+      ctx.readModel.findRunningRun(sessionId) !== undefined
     ) {
       throw new ApiError(409, 'run_active', '会话已有活动运行，请等待完成或先取消');
     }
@@ -297,7 +290,7 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
     if (outcome.kind === 'event') {
       const data = outcome.event.data as { turnId?: unknown; userMessageSeq?: unknown };
       const turnId = typeof data.turnId === 'string' ? data.turnId : '';
-      const runId = outcome.event.runId ?? ctx.storage.sessions.findRunningRun(sessionId)?.id ?? '';
+      const runId = outcome.event.runId ?? ctx.readModel.findRunningRun(sessionId)?.id ?? '';
       const userMessageSeq = typeof data.userMessageSeq === 'number' ? data.userMessageSeq : 0;
       if (turnId === '' || runId === '') {
         throw new ApiError(500, 'run_start_failed', '运行已启动但缺少 turn 信息');
@@ -345,7 +338,7 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
     } else if (restoreFiles) {
       result = await ctx.getOrCreateAgent(sessionId).agent.undoLastTurn({ restoreFiles: true });
     } else {
-      if (ctx.storage.sessions.findRunningRun(sessionId) !== undefined) {
+      if (ctx.readModel.findRunningRun(sessionId) !== undefined) {
         throw new ApiError(409, 'run_active', '运行进行中，不能撤销上一轮');
       }
       const since = lastEventSeq(ctx, sessionId);
@@ -383,7 +376,7 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
       after = Number.parseInt(rawAfter.trim(), 10);
     }
     const encoder = new TextEncoder();
-    const replay = ctx.storage.sessions.listEvents(sessionId, { afterSeq: after });
+    const replay = ctx.readModel.listEvents(sessionId, { afterSeq: after });
     let cleanup: () => void = () => undefined;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -475,13 +468,13 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
       after = Number.parseInt(afterRaw, 10);
     }
     const runId = c.req.query('runId');
-    const events = ctx.storage.sessions
+    const events = ctx.readModel
       .listEvents(sessionId, {
         ...(after !== undefined ? { afterSeq: after } : {}),
         ...(runId !== undefined && runId !== '' ? { runId } : {}),
       })
       .map(toEventEnvelope);
-    const latestSeq = ctx.storage.sessions.listEvents(sessionId).at(-1)?.seq ?? 0;
+    const latestSeq = ctx.readModel.latestEventSeq(sessionId);
     return c.json({ events, latestSeq });
   });
 
@@ -557,7 +550,7 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
       status = parsed.data;
     }
     const sessionId = c.req.query('sessionId');
-    const approvals = ctx.storage.approvals.list({
+    const approvals = ctx.readModel.listApprovals({
       ...(status !== undefined ? { status } : {}),
       ...(sessionId !== undefined && sessionId !== '' ? { sessionId } : {}),
     });
@@ -568,7 +561,7 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
     const approvalId = requireParam(c, 'id');
     const raw = await readJsonBody(c);
     const body = parseWith(ApprovalDecisionRequestSchema, raw, '审批决定参数不正确');
-    const approval = ctx.storage.approvals.get(approvalId);
+    const approval = ctx.readModel.getApproval(approvalId);
     if (approval === undefined) {
       throw new ApiError(404, 'approval_not_found', `审批不存在：${approvalId}`);
     }

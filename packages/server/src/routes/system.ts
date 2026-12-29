@@ -106,7 +106,7 @@ export function registerSystemRoutes(app: Hono, ctx: ServerContext): void {
   app.get('/api/bootstrap', (c: Context) => {
     const snapshot = ctx.config.getSnapshot();
     const settings = snapshot.settings;
-    const workspaces = ctx.storage.workspaces.list().map(toWorkspaceDto);
+    const workspaces = ctx.workspaces.list().map(toWorkspaceDto);
     const sessions = ctx.sessionService.listSessions({}).map(toSessionDto);
     const response: BootstrapResponse = {
       needsOnboarding: snapshot.needs_onboarding,
@@ -263,7 +263,7 @@ export function registerSystemRoutes(app: Hono, ctx: ServerContext): void {
   });
 
   app.get('/api/workspaces', (c: Context) => {
-    return c.json({ workspaces: ctx.storage.workspaces.list().map(toWorkspaceDto) });
+    return c.json({ workspaces: ctx.workspaces.list().map(toWorkspaceDto) });
   });
 
   app.post('/api/workspaces', async (c: Context) => {
@@ -298,7 +298,7 @@ export function registerSystemRoutes(app: Hono, ctx: ServerContext): void {
       throw new ApiError(422, 'workspace_invalid', '工作区不能位于数据目录内');
     }
     const workspace = createWorkspace({ root: real, dataDir: ctx.dataDir, appHome: ctx.appHome });
-    const record = ctx.storage.workspaces.create({
+    const record = ctx.workspaces.register({
       path: real,
       pathReal: workspace.rootReal,
       ...(body.name !== undefined ? { name: body.name } : {}),
@@ -404,31 +404,20 @@ export function registerSystemRoutes(app: Hono, ctx: ServerContext): void {
 
   app.get('/api/usage', (c: Context) => {
     const sessionId = c.req.query('sessionId');
-    const allSessions = ctx.sessionService.listSessions({ includeArchived: true });
-    const sessionSummaries = allSessions
-      .map((session) => ({
-        sessionId: session.id,
-        title: session.title,
-        summary: ctx.storage.sessions.summarizeUsage({ sessionId: session.id }),
-      }))
-      .filter((entry) => entry.summary.calls > 0);
-    if (sessionId !== undefined && sessionId !== '') {
-      const session = ctx.storage.sessions.getSession(sessionId);
-      if (session === undefined) {
-        throw new ApiError(404, 'session_not_found', `会话不存在：${sessionId}`);
-      }
-      const response: UsageResponse = {
-        summary: ctx.storage.sessions.summarizeUsage({ sessionId }),
-        sessions: sessionSummaries,
-        sessionId,
-        calls: ctx.storage.sessions.listCallUsage(sessionId),
-      };
-      return c.json(response);
+    const filteredSessionId = sessionId !== undefined && sessionId !== '' ? sessionId : undefined;
+    const overview = ctx.readModel.getUsageOverview(filteredSessionId);
+    if (overview === undefined) {
+      throw new ApiError(404, 'session_not_found', `会话不存在：${filteredSessionId ?? ''}`);
     }
-    const response: UsageResponse = {
-      summary: ctx.storage.sessions.summarizeUsage({}),
-      sessions: sessionSummaries,
-    };
+    const response: UsageResponse =
+      overview.sessionId !== undefined
+        ? {
+            summary: overview.summary,
+            sessions: overview.sessions,
+            sessionId: overview.sessionId,
+            calls: overview.calls ?? [],
+          }
+        : { summary: overview.summary, sessions: overview.sessions };
     return c.json(response);
   });
 }

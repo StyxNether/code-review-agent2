@@ -1,11 +1,12 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  createContextManager,
-  createSessionService,
+  createRuntimeContextManager,
+  createRuntimeSessionService,
   createStorage,
   type SessionExportData,
   type SessionRecord,
+  type SessionService,
 } from '@cra2/core';
 import type { UsageSummary } from '@cra2/protocol';
 import { flagSet, optionValue, parseCommandArgs } from '../args.js';
@@ -33,7 +34,7 @@ export const SESSIONS_HELP = `用法：cra2 sessions [子命令]
 
 interface SessionCliResources {
   storage: ReturnType<typeof createStorage>;
-  service: ReturnType<typeof createSessionService>;
+  service: SessionService;
   appHome: string;
   close(): void;
 }
@@ -52,22 +53,12 @@ function openSessions(io: CliIo, deps: CliDeps): SessionCliResources {
     const settingsResult = config.readSettings();
     warnInvalidSettings(io, settingsResult);
     const settings = settingsResult.settings;
-    const maxContextTokens = config.getMaxContextTokens();
-    const context = createContextManager({
-      database: storage.database,
-      sessions: storage.sessions,
-      maxContextTokens,
-      modelBudget: (modelRef) => config.getModelBudget(modelRef),
+    const context = createRuntimeContextManager({
+      storage,
+      config,
       compactionThreshold: settings.compaction.threshold,
     });
-    const service = createSessionService({
-      database: storage.database,
-      sessions: storage.sessions,
-      snapshots: storage.snapshots,
-      context,
-      reviews: storage.reviews,
-      clock: storage.database.clock,
-    });
+    const service = createRuntimeSessionService({ storage, context });
     return { storage, service, appHome: config.paths.appHome, close: () => storage.close() };
   } catch (error) {
     storage.close();

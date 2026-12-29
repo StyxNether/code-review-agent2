@@ -2,16 +2,20 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import {
   ConfigError,
-  createContextManager,
   createCore,
-  createLlmSummarizer,
-  createReviewRunner,
-  createSessionAgent,
+  createCoreReadModel,
+  createRuntimeAgentCache,
+  createRuntimeContextManager,
+  createRuntimeLlmSummarizer,
+  createRuntimeReviewRunner,
+  createRuntimeSessionAgent,
+  createRuntimeSessionService,
   createSessionMemoryExtractor,
-  createSessionService,
   createWorkspace,
+  createWorkspaceService,
   type ChatModelPort,
   type ContextManager,
+  type CoreReadModel,
   type CoreRuntime,
   type EnvInput,
   type MemoryService,
@@ -21,6 +25,7 @@ import {
   type SessionRecord,
   type SessionService,
   type Workspace,
+  type WorkspaceService,
   maskSecrets,
 } from '@cra2/core';
 import type { AgentEvent } from '@cra2/core';
@@ -39,7 +44,8 @@ export interface ServerContext {
   options: ServerOptions;
   core: CoreRuntime;
   config: CoreRuntime['config'];
-  storage: CoreRuntime['storage']['current'];
+  workspaces: WorkspaceService;
+  readModel: CoreReadModel;
   context: ContextManager;
   sessionService: SessionService;
   memory: MemoryService;
@@ -95,29 +101,27 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
   });
   const config = core.config;
   const storage = core.storage.current;
+  const workspaces = createWorkspaceService(storage.workspaces);
+  const readModel = createCoreReadModel({
+    storage,
+    workspaceFactory: (root) => core.tools.workspaceFactory(root),
+  });
   const appHome = config.paths.appHome;
   const dataDir = config.paths.dataDir;
   mkdirSync(appHome, { recursive: true });
   const settings = config.readSettings().settings;
   // ServerOptions.maxContextTokens is a test/fixture override; otherwise each
   // session resolves its budget from the current model's context_window (Design §8.2).
-  const budgetOverride = options.maxContextTokens;
-  const budget = budgetOverride ?? config.getMaxContextTokens();
-  const resolveModelBudget = (modelRef: string): number =>
-    budgetOverride ?? config.getModelBudget(modelRef);
-  const context = createContextManager({
-    database: storage.database,
-    sessions: storage.sessions,
-    maxContextTokens: budget,
-    modelBudget: resolveModelBudget,
+  const context = createRuntimeContextManager({
+    storage,
+    config,
     compactionThreshold: settings.compaction.threshold,
+    ...(options.maxContextTokens !== undefined ? { maxContextTokensOverride: options.maxContextTokens } : {}),
     // Resolve the model per session at compaction time so session model
     // switches apply to the next archive summary.
-    summarizer: createLlmSummarizer({
-      model: ({ sessionId }) => {
-        const session = storage.sessions.getSession(sessionId);
-        return session === undefined ? undefined : llmForSession(session);
-      },
+    summarizer: createRuntimeLlmSummarizer({
+      llm: (session) => llmForSession(session),
+      sessions: storage.sessions,
     }),
     onSummaryFallback: ({ sessionId, reason, errorMessage }) => {
       logger.error(
@@ -126,7 +130,6 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     },
   });
   const hub = new EventHub();
-  const agents = new Map<string, SessionRuntime>();
   const deletingSessions = new Set<string>();
 
   const memory = core.memory.createService({
@@ -152,32 +155,14 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     },
     clock: storage.database.clock,
   });
-  const sessionService = createSessionService({
-    database: storage.database,
-    sessions: storage.sessions,
-    snapshots: storage.snapshots,
+  const sessionService = createRuntimeSessionService({
+    storage,
     context,
-    reviews: storage.reviews,
-    clock: storage.database.clock,
     memoryExtractor: sessionMemoryExtractor,
     onMemoryExtractionError: ({ sessionId, error }) => {
       logger.error(`会话 ${sessionId} 自动记忆提取异常`, error);
     },
   });
-
-  function timeoutSources(): {
-    settingsTimeoutMs?: number;
-    execTimeoutSeconds?: number;
-  } {
-    return {
-      ...(config.getExplicitCommandTimeoutMs() !== undefined
-        ? { settingsTimeoutMs: config.getExplicitCommandTimeoutMs() }
-        : {}),
-      ...(config.getExecTimeoutSeconds() !== undefined
-        ? { execTimeoutSeconds: config.getExecTimeoutSeconds() }
-        : {}),
-    };
-  }
 
   function createPermissionFor(workspace: Workspace): PermissionEngine {
     return core.permission({
@@ -252,9 +237,10 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     return 'DeepSeek/deepseek-flash';
   }
 
-  const reviewRunner = createReviewRunner({
+  const reviewRunner = createRuntimeReviewRunner({
     storage,
     context,
+    config,
     llm: (session) => llmForSession(session),
     ...(settings.memory.enabled ? { memory } : {}),
     modelRef: defaultModelRef(),
@@ -262,7 +248,6 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     appHome,
     dataDir,
     env,
-    timeoutSources: timeoutSources(),
     onDiagnostic: (diagnostic) => {
       logger.error(
         `审查会话 ${diagnostic.sessionId} run ${diagnostic.runId} 终态持久化失败（${diagnostic.code}）：${diagnostic.message}`,
@@ -295,19 +280,15 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     });
   }
 
-  function getOrCreateAgent(sessionId: string): SessionRuntime {
-    const existing = agents.get(sessionId);
-    if (existing !== undefined) {
-      return existing;
-    }
-    const session = storage.sessions.getSession(sessionId);
+  const agents = createRuntimeAgentCache<SessionRuntime>((sessionId) => {
+    const session = sessionService.getSession(sessionId);
     if (session === undefined) {
       throw new ApiError(404, 'session_not_found', `会话不存在：${sessionId}`);
     }
     if (session.workspaceId === undefined) {
       throw new ApiError(409, 'workspace_required', '会话未绑定工作区，无法运行');
     }
-    const workspaceRecord = storage.workspaces.get(session.workspaceId);
+    const workspaceRecord = workspaces.get(session.workspaceId);
     if (workspaceRecord === undefined) {
       throw new ApiError(409, 'workspace_missing', '会话绑定的工作区已不存在，请重新选择工作区');
     }
@@ -325,20 +306,18 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
         `工作区不可用：${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    const permission = createPermissionFor(workspace);
-    const currentSettings = config.readSettings().settings;
-    const agent = createSessionAgent({
+    const runtime = createRuntimeSessionAgent({
       sessionId,
       storage,
       context,
-      permission,
+      config,
       workspace,
       dataDir,
-      llm: (target) => llmForSession(target),
-      ...(currentSettings.memory.enabled ? { memory } : {}),
-      projectId: session.workspaceId,
       env,
-      timeoutSources: timeoutSources(),
+      llm: (target) => llmForSession(target),
+      memory,
+      projectId: session.workspaceId,
+      createPermission: createPermissionFor,
       environment: {
         os: `${process.platform} ${process.arch}`,
         platform: process.platform,
@@ -346,7 +325,6 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
         workspaceRoot: workspace.root,
         ...(env.SHELL !== undefined ? { shell: env.SHELL } : {}),
       },
-      maxRounds: currentSettings.rounds.default,
       eventSink: publishAgentEvent,
       onDiagnostic: (diagnostic) => {
         logger.error(
@@ -356,13 +334,11 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
       },
       clock: storage.database.clock,
     });
-    const runtime: SessionRuntime = { agent, permission, workspace };
-    agents.set(sessionId, runtime);
-    return runtime;
-  }
+    return { agent: runtime.agent, permission: runtime.permission, workspace };
+  });
 
   function publishNewEvents(sessionId: string, afterSeq: number): void {
-    for (const record of storage.sessions.listEvents(sessionId, { afterSeq })) {
+    for (const record of readModel.listEvents(sessionId, { afterSeq })) {
       hub.publishDurable(envelopeFromRecord(record));
     }
   }
@@ -383,7 +359,8 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     options,
     core,
     config,
-    storage,
+    workspaces,
+    readModel,
     context,
     sessionService,
     memory,
@@ -400,12 +377,14 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     llmForSession,
     ensureModelAvailable,
     defaultModelRef,
-    getOrCreateAgent,
+    getOrCreateAgent(sessionId) {
+      return agents.getOrCreate(sessionId);
+    },
     getAgent(sessionId) {
       return agents.get(sessionId);
     },
     removeAgent(sessionId) {
-      agents.delete(sessionId);
+      agents.remove(sessionId);
     },
     isSessionDeleting(sessionId) {
       return deletingSessions.has(sessionId);

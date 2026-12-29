@@ -2,10 +2,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   ConfigError,
-  createContextManager,
   createCore,
-  createLlmSummarizer,
-  createReviewRunner,
+  createRuntimeContextManager,
+  createRuntimeLlmSummarizer,
+  createRuntimeReviewRunner,
   ReviewError,
   type EnvInput,
 } from '@cra2/core';
@@ -142,13 +142,11 @@ export async function runReview(
     warnInvalidSettings(io, settingsResult);
     const settings = settingsResult.settings;
     const llm = deps.createModel !== undefined ? deps.createModel(resolved) : core.llm.createModel(resolved);
-    const context = createContextManager({
-      database: storage.database,
-      sessions: storage.sessions,
-      maxContextTokens: core.config.getMaxContextTokens(),
-      modelBudget: (modelRef) => core.config.getModelBudget(modelRef),
+    const context = createRuntimeContextManager({
+      storage,
+      config: core.config,
       compactionThreshold: settings.compaction.threshold,
-      summarizer: createLlmSummarizer({ model: llm }),
+      summarizer: createRuntimeLlmSummarizer({ llm, sessions: storage.sessions }),
       onSummaryFallback: ({ reason, errorMessage }) => {
         io.stderr(
           `警告：上下文压缩摘要回退到确定性折叠（${reason}${errorMessage !== undefined ? `：${errorMessage}` : ''}）\n`,
@@ -161,25 +159,16 @@ export async function runReview(
           ...(deps.clock !== undefined ? { clock: deps.clock } : {}),
         })
       : undefined;
-    const timeoutSources: { settingsTimeoutMs?: number; execTimeoutSeconds?: number } = {};
-    const settingsTimeoutMs = core.config.getExplicitCommandTimeoutMs();
-    if (settingsTimeoutMs !== undefined) {
-      timeoutSources.settingsTimeoutMs = settingsTimeoutMs;
-    }
-    const execTimeoutSeconds = core.config.getExecTimeoutSeconds();
-    if (execTimeoutSeconds !== undefined) {
-      timeoutSources.execTimeoutSeconds = execTimeoutSeconds;
-    }
-    const runner = createReviewRunner({
+    const runner = createRuntimeReviewRunner({
       storage,
       context,
+      config: core.config,
       llm,
       modelRef: resolved.modelRef,
       ...(memory !== undefined ? { memory } : {}),
       appHome: config.paths.appHome,
       dataDir: config.paths.dataDir,
       env: io.env as EnvInput,
-      ...(settingsTimeoutMs !== undefined || execTimeoutSeconds !== undefined ? { timeoutSources } : {}),
       onDiagnostic: (diagnostic) => {
         io.stderr(
           `警告：审查会话终态持久化失败（${diagnostic.code}）：${diagnostic.message}\n`,
