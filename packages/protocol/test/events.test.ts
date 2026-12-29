@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { EVENT_TYPES, EventEnvelopeBaseSchema, EventTypeSchema, eventEnvelopeSchema } from '../src/index.js';
+import {
+  EVENT_TYPES,
+  EventEnvelopeBaseSchema,
+  EventTypeSchema,
+  PermissionModeChangedDataSchema,
+  SessionModelChangedDataSchema,
+  eventEnvelopeSchema,
+} from '../src/index.js';
 
 const envelope = {
   seq: 3,
@@ -36,5 +43,39 @@ describe('event envelope schema', () => {
     expect(EventEnvelopeBaseSchema.safeParse({ ...envelope, ts: 'not-a-date' }).success).toBe(false);
     expect(EventEnvelopeBaseSchema.safeParse({ ...envelope, sessionId: '' }).success).toBe(false);
     expect(EventEnvelopeBaseSchema.safeParse({ ...envelope, extra: true }).success).toBe(false);
+  });
+
+  it('includes M1 model/permission change event types', () => {
+    expect(EventTypeSchema.safeParse('session.model_changed').success).toBe(true);
+    expect(EventTypeSchema.safeParse('permission.mode_changed').success).toBe(true);
+  });
+
+  it('validates session.model_changed and permission.mode_changed payloads', () => {
+    const modelChange = SessionModelChangedDataSchema.parse({
+      from: 'DeepSeek/deepseek-flash',
+      to: 'OpenAI/gpt-5',
+      reEvaluatedBudget: true,
+    });
+    expect(modelChange.reEvaluatedBudget).toBe(true);
+    expect(
+      SessionModelChangedDataSchema.safeParse({ from: 'a/b', to: 'c/d', reEvaluatedBudget: 'yes' }).success,
+    ).toBe(false);
+    expect(
+      SessionModelChangedDataSchema.safeParse({ from: 'a/b', to: 'c/d', reEvaluatedBudget: false, extra: 1 })
+        .success,
+    ).toBe(false);
+
+    const modeChange = PermissionModeChangedDataSchema.parse({
+      from: 'ask',
+      to: 'auto',
+      changedBy: 'user',
+    });
+    expect(modeChange.from).toBe('ask');
+    expect(
+      PermissionModeChangedDataSchema.safeParse({ from: 'ask', to: 'yolo', changedBy: 'user' }).success,
+    ).toBe(false);
+    expect(
+      PermissionModeChangedDataSchema.safeParse({ from: 'ask', to: 'auto', changedBy: '' }).success,
+    ).toBe(false);
   });
 });

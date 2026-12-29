@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ApiKeyWriteSchema,
+  ConfigSnapshotSchema,
+  ConfigWriteRequestSchema,
   KNOWN_THINKING_LEVELS,
   ModelsConfigSchema,
+  ModelsConfigWriteSchema,
+  OnboardingRequestSchema,
+  ProviderConfigViewSchema,
+  ProviderPresetSchema,
   SettingsSchema,
   ThinkingConfigSchema,
 } from '../src/index.js';
@@ -103,5 +110,142 @@ describe('config schemas', () => {
     const parsed = SettingsSchema.parse({ permissionMode: 'auto', rounds: { default: 5, limit: 20 } });
     expect(parsed.permissionMode).toBe('auto');
     expect(parsed.rounds).toEqual({ default: 5, limit: 20 });
+  });
+
+  it('accepts per-model temperature overrides and rejects out-of-range values', () => {
+    const parsed = ModelsConfigSchema.parse({
+      default: 'P/a',
+      providers: [
+        {
+          name: 'P',
+          base_url: 'https://example.test',
+          models: [{ name: 'a', temperature: 0.7, thinking: { selected: 'high', levels: ['off', 'high'] } }],
+        },
+      ],
+    });
+    const model = parsed.providers[0]?.models[0];
+    expect(typeof model === 'object' ? model.temperature : undefined).toBe(0.7);
+    expect(
+      ModelsConfigSchema.safeParse({
+        default: 'P/a',
+        providers: [{ name: 'P', base_url: 'https://example.test', models: [{ name: 'a', temperature: 2.5 }] }],
+      }).success,
+    ).toBe(false);
+    expect(
+      ModelsConfigSchema.safeParse({
+        default: 'P/a',
+        providers: [{ name: 'P', base_url: 'https://example.test', models: [{ name: 'a', temperature: -0.1 }] }],
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('config write DTOs', () => {
+  const writeModels = {
+    default: 'DeepSeek/deepseek-flash',
+    providers: [
+      {
+        name: 'DeepSeek',
+        base_url: 'https://api.deepseek.com',
+        api_key: 'sk-write-value',
+        models: ['deepseek-flash'],
+      },
+    ],
+  };
+
+  it('defines API key write semantics: omitted, explicit null, non-empty string only', () => {
+    expect(ApiKeyWriteSchema.safeParse(undefined).success).toBe(false);
+    expect(ApiKeyWriteSchema.safeParse(null).success).toBe(true);
+    expect(ApiKeyWriteSchema.safeParse('sk-1').success).toBe(true);
+    expect(ApiKeyWriteSchema.parse('  sk-trimmed  ')).toBe('sk-trimmed');
+    expect(ApiKeyWriteSchema.safeParse('').success).toBe(false);
+    expect(ApiKeyWriteSchema.safeParse('   ').success).toBe(false);
+    expect(ModelsConfigWriteSchema.safeParse(writeModels).success).toBe(true);
+    const { api_key: _droppedKey, ...providerWithoutKey } = writeModels.providers[0]!;
+    const omitted = ModelsConfigWriteSchema.parse({
+      ...writeModels,
+      providers: [providerWithoutKey],
+    });
+    expect('api_key' in (omitted.providers[0] ?? {})).toBe(false);
+    expect(
+      ModelsConfigWriteSchema.safeParse({
+        ...writeModels,
+        providers: [{ ...writeModels.providers[0], api_key: '' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      ModelsConfigWriteSchema.safeParse({
+        ...writeModels,
+        providers: [{ ...writeModels.providers[0], api_key: null }],
+      }).success,
+    ).toBe(true);
+  });
+
+  it('validates config write request shape and rejects empty payloads', () => {
+    expect(ConfigWriteRequestSchema.safeParse({}).success).toBe(false);
+    expect(ConfigWriteRequestSchema.safeParse({ unknown: true }).success).toBe(false);
+    expect(ConfigWriteRequestSchema.safeParse({ settings: { permissionMode: 'auto' } }).success).toBe(true);
+    expect(ConfigWriteRequestSchema.safeParse({ models: writeModels }).success).toBe(true);
+  });
+
+  it('validates onboarding requests against provider and default model', () => {
+    const request = {
+      provider: {
+        preset_id: 'deepseek',
+        name: 'DeepSeek',
+        base_url: 'https://api.deepseek.com',
+        models: ['deepseek-flash', { name: 'deepseek-v4-pro', thinking: { selected: 'off', levels: ['off', 'high'] } }],
+        api_key: 'sk-onboarding',
+      },
+      default: 'DeepSeek/deepseek-flash',
+      api_key_storage: 'env',
+      permission_mode: 'auto',
+    };
+    expect(OnboardingRequestSchema.parse(request).api_key_storage).toBe('env');
+    expect(OnboardingRequestSchema.safeParse({ ...request, api_key_storage: 'vault' }).success).toBe(false);
+    expect(
+      OnboardingRequestSchema.safeParse({ ...request, provider: { ...request.provider, api_key: '' } }).success,
+    ).toBe(false);
+    expect(OnboardingRequestSchema.safeParse({ ...request, default: 'Other/deepseek-flash' }).success).toBe(false);
+    expect(OnboardingRequestSchema.safeParse({ ...request, default: 'DeepSeek/missing' }).success).toBe(false);
+    expect(OnboardingRequestSchema.safeParse({ ...request, default: 'bad' }).success).toBe(false);
+  });
+
+  it('parses public config snapshot DTOs without exposing plaintext keys', () => {
+    const providerView = ProviderConfigViewSchema.parse({
+      name: 'DeepSeek',
+      base_url: 'https://api.deepseek.com',
+      models: ['deepseek-flash'],
+      has_api_key: true,
+      api_key_masked: 'sk-***abcd',
+    });
+    expect(providerView.api_key_masked).toBe('sk-***abcd');
+    expect(ProviderConfigViewSchema.safeParse({ ...providerView, api_key: 'sk-secret' }).success).toBe(false);
+    const snapshot = ConfigSnapshotSchema.parse({
+      settings: {},
+      models: { default: 'DeepSeek/deepseek-flash', providers: [providerView] },
+      needs_onboarding: false,
+      data_dir: '/tmp/cra2',
+      config_errors: [],
+    });
+    expect(snapshot.settings.permissionMode).toBe('ask');
+    expect(snapshot.models?.providers[0]?.has_api_key).toBe(true);
+    expect(ConfigSnapshotSchema.safeParse({ ...snapshot, models: null }).success).toBe(true);
+  });
+
+  it('parses provider preset DTOs', () => {
+    const preset = ProviderPresetSchema.parse({
+      id: 'kimi',
+      name: 'Kimi',
+      base_url: 'https://api.moonshot.cn/v1',
+      env_var: 'CRA2_MOONSHOT_API_KEY',
+      models: [
+        { name: 'kimi-k2.6', thinking: { selected: 'off', levels: ['off', 'on'] } },
+        { name: 'kimi-k3', thinking: { selected: 'high', levels: ['low', 'high'] }, thinking_note: 'always-on' },
+      ],
+      thinking_note: 'k3 always-on',
+    });
+    expect(preset.models).toHaveLength(2);
+    expect(ProviderPresetSchema.safeParse({ ...preset, models: [] }).success).toBe(false);
   });
 });

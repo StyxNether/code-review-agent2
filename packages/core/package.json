@@ -19,6 +19,8 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@cra2/protocol": "workspace:*"
+    "@cra2/protocol": "workspace:*",
+    "@langchain/core": "1.5.7",
+    "@langchain/openai": "1.9.1"
   }
 }
