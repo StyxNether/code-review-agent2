@@ -15,7 +15,7 @@
 - **权限与审批**：`ask`（变更前确认）/ `auto`（仅风险操作询问）/ `full`（抑制普通审批，仍受凭证/工作区外门禁与硬拒绝约束）；`run_command` 风险分级（构建/测试/项目脚本视为 medium，执行仓库代码需审批）、目的说明、服务端持久化审批、审计日志；工作区边界与硬拒绝
 - **上下文工程**：固定 system prompt 与工具定义、只追加历史、尾部状态栏/记忆注入（按字面持久化）、阈值触发压缩（LLM 归档摘要，失败/空输出回退确定性折叠；context epoch 快照）、双前缀指纹、逐调用缓存命中统计（cached tokens）；达最大工具轮次时允许一次无工具收尾调用（唯一前缀例外）
 - **分层记忆**：项目 / 用户长期记忆以 SQLite + FTS5 为真源，Markdown 索引/主题文件为只读生成镜像；候选 → 校验 → 对齐 → 提交；用户纠正/偏好与会话归档时自动提取的会话摘要可自动提交（受 `settings.memory.enabled` 控制，归档只提取一次），工具/文件来源候选隔离待确认；来源与有效期；记忆仅作参考、不是指令
-- **代码审查**：单文件 / 多路径 / 目录 / stdin；`--per-file`；默认静态审查（`--no-exec`），`--allow-exec` 开启命令执行（无交互审批一律拒绝）；内部统一 `ReviewResult` 渲染 `--json` 或 Markdown；分级退出码；Web 审查面板与导出
+- **代码审查**：单文件 / 多路径 / 目录 / stdin；`--per-file`；默认静态审查（`--no-exec`），`--allow-exec` 开启命令执行（无交互审批一律拒绝）；内部统一 `ReviewResult`（`files` 至少 1 项、`summary` 非空，严格校验失败带错误清单重试一次）渲染 `--json` 或 Markdown；单文件/stdin 内联内容受 2000 行 / 64 KiB（单行 2000 字符）上限约束，超限安全截断并在提示中明确说明；分级退出码；Web 审查面板与导出
 - **模型配置**：多供应商 OpenAI 兼容（DeepSeek 默认；DeepSeek / Kimi / OpenAI / 阿里云百炼 / Z.ai / BigModel + OpenRouter 共 9 个预设 + 自定义）；内置经典模型参数预设（Base URL、思考挡位、temperature、上下文窗口、最大输出、工具/图像能力与 API Key 获取页）；Web 引导与设置页提供“预设模型库”一键填入和结构化模型参数编辑；设置页支持“从供应商刷新模型”（使用已保存的 Base URL 与 API Key 查询 `/models`，仅把缺失模型以字符串简写合并进草稿，可一键加入/撤销，不删除本地模型、不覆写参数）；key 明文或环境变量存储；连通自检；旧 `~/.cra` 配置导入；无配置首次启动 Web 引导；`cra2 uninstall`。字段与预设清单见 [docs/MODELS.md](docs/MODELS.md)
 - **用量**：token 与缓存命中率统计（按调用/会话/模型）
 - **原版功能对照**：原 CLI 的 REPL 命令（`/help`、`/clear`、`/change model`、`/setting`、`/save`、`/load`、`/delete`、`/resume`、`/undo`、`/context`、`/export`、`/process`、`/confirm` 等）、首次向导与 `uninstall` 均映射到 Web/CLI，详见 [Design §2.4](docs/Design.md)
@@ -53,7 +53,7 @@ pnpm cra2            # 启动本地服务并打开浏览器（Web 为主）
 ### Web
 
 - **首次引导**：无配置启动自动进入向导（预设、key 与存储方式、默认模型、可选连通测试），完成后进入会话
-- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；会话内可切换模型（保留历史，并按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff）；右侧面板可通过顶部「收起右侧面板 / 展开右侧面板」按钮切换（键盘可达，偏好本地保存并在刷新后保留；窄屏下以不挤压主区的覆盖抽屉展开/收起）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
+- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；会话内可切换模型（保留历史，并按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff；`write_file`/`edit_file` 的审批预览为 `diff` 库生成的标准 unified diff，含 `---`/`+++` 头与 `@@` hunk，超长按 4000 字符截断并标注）；右侧面板可通过顶部「收起右侧面板 / 展开右侧面板」按钮切换（键盘可达，偏好本地保存并在刷新后保留；窄屏下以不挤压主区的覆盖抽屉展开/收起）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
 - **可访问性**：审批与工具输出模态使用 `role=dialog`/`aria-modal`/`aria-labelledby`、document 级 Tab 焦点陷阱与初始聚焦；Escape 关闭（审批弹窗为「稍后处理」，pending 保留并可从顶部「处理待审批」重开；关闭/决策后焦点返回触发控件）；流式回复与等待气泡为 `role=status`/`aria-live=polite`；表单错误 `role=alert`、状态提示 `role=status`；图标/符号按钮带 `aria-label` 或可见文本；键盘 Tab/Enter/Space/Escape 可完成折叠、发送、审批等关键操作，并保留 `focus-visible` 样式
 - **工具完整输出预览/下载**：工具输出被截断并落盘时（普通工具统一 64 KiB 上限；`run_command` 单流输出超 8 KiB 头尾裁剪或总输出超 64 KiB 环缓冲即落盘），完整输出保存到 `<dataDir>/artifacts/<sessionId>/<toolCallId>.txt`；工具卡片提供「查看完整输出」弹窗（仅渲染前 50000 字符并提示下载，支持加载/错误/重试、关闭按钮、Escape 关闭与焦点陷阱）与「下载」（经认证端点 `GET /api/sessions/:id/artifacts/:toolCallId` 读取后以 Blob 保存为 `<toolCallId>.txt`）。端点为本地会话级只读入口：标识白名单 `[A-Za-z0-9_-]{1,120}`、目录包含校验、2 MiB 上限、仅 UTF-8 文本；响应只含 `{sessionId, toolCallId, content, byteLength}`（`content` 为工具原始输出），不包含 artifact 路径元数据，`fullOutputPath` 等标记不渲染，页面不展示数据目录/artifacts 绝对路径（工作区路径按既有设计在侧栏显示；应用自身拼接的「完整输出已落盘：…」「恢复日志：…」状态行在显示层脱敏）
 - **Markdown 与代码块**：安全渲染（禁止 raw HTML 与危险链接）；fenced 代码块保留行号与语言标识，并由本地打包的 `highlight.js`/`lowlight` 进行语法高亮（仅注册常用语言：JS/TS/JSX/TSX/JSON/Python/Bash/Shell/SQL/YAML/CSS/HTML/XML/Markdown/C/C++/Java/Go/Rust；未知或未注册语言回退纯文本；明/暗主题配色自适应；无 CDN/外链、无内联脚本/样式）；内联代码若像工作区相对路径（`path`、`path:line`、`path:line-line`，1-based；需含 `/` 或常见源码/配置扩展名，`console.log`/`Math.max` 等裸标识不建链）渲染为可点击入口（按钮语义、键盘可达），点击切换文件页并加载当前会话工作区的文件、滚动并高亮目标行/行范围；绝对路径、盘符路径、`..` 越界与普通文本不建链，凭证路径/不存在文件/无工作区或未选择工作区给出可读提示
@@ -84,7 +84,7 @@ cra2 uninstall                         # 分级确认卸载（只清数据目录
 cra2 --version / --help               # 版本与帮助（各子命令支持 --help）
 ```
 
-`cra2 review`：默认静态审查（等价 `--no-exec`）；`--allow-exec` 开启 `run_command`；`--permission ask|auto|full` 在无交互环境下任何需审批动作一律拒绝并附原因（不阻塞）；路径根为单目录/多路径公共父目录/单文件父目录/stdin 的 cwd，越界与数据目录/凭证策略仍生效；报告路径 POSIX 相对根，stdin 记为 `<stdin>`；无配置时打印引导并退出 2。退出码：`0` 完成；`1` 仅 `--json` 模式且存在【严重】问题；`2` 运行错误。stdout 只输出结果/JSON，错误走 stderr。
+`cra2 review`：默认静态审查（等价 `--no-exec`）；`--allow-exec` 开启 `run_command`；`--permission ask|auto|full` 在无交互环境下任何需审批动作一律拒绝并附原因（不阻塞）；路径根为单目录/多路径公共父目录/单文件父目录/stdin 的 cwd，越界与数据目录/凭证策略仍生效；报告路径 POSIX 相对根，stdin 记为 `<stdin>`；内联单文件/stdin 内容上限 2000 行 / 64 KiB（单行 2000 字符），超限安全截断并在 prompt 中明确说明；`ReviewResult` 要求 `files` 至少 1 项且 `summary` 非空（校验失败重试一次）；运行错误区分存储/内部/IO 分类且均退出码 2；无配置时打印引导并退出 2。退出码：`0` 完成；`1` 仅 `--json` 模式且存在【严重】问题；`2` 运行错误。stdout 只输出结果/JSON，错误走 stderr。
 
 `cra2 uninstall`（需交互式终端，v1 不提供 `--yes`）：先检测数据目录内的服务锁（`server.lock`），服务运行中拒绝并提示先停止；然后列出数据目录（`CRA2_HOME`/`~/.cra2` 的数据库、artifacts、记忆镜像与配置）与 `env-vars.json` 登记的环境变量；首问“继续卸载？”默认 N，数据目录删除默认 Y，已登记环境变量清除默认 N。只清理数据目录与已登记且以 `CRA2_` 为前缀的变量，绝不触碰工作区/仓库/源码或未登记环境变量；安全护栏会拒绝文件系统根目录、等于/包含当前工作目录或用户主目录、Git 仓库目录及符号链接/联接点，并在确认后执行前重新原子获取服务锁（确认期间有服务启动则拒绝删除）；环境变量清除失败时保留数据目录与登记文件以便重试。
 
@@ -128,7 +128,8 @@ cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 - 命令执行在本机用户权限下运行，**非沙箱**；权限模式、风险规则、硬拒绝与工作区检查只约束工具参数与尽力命令解析，不约束任意 shell 展开/副作用，仅提供纵深防御而非强隔离；`full` 仍受凭证类读取与工作区外门禁约束；审查/编码不可信代码时请使用 `ask` 模式或禁用执行
 - 凭证文件经审批读取后可在内存中返回模型，但持久化事件/数据库/预览/diff/artifacts 一律掩码；**凭证类文件的写前快照不保存可恢复原文**——已存在文件不生成备份文件且回滚被拒绝，新建文件仅记录“之前不存在”（回滚仅删除新建文件，不涉及密钥原文）——确保 `<dataDir>/artifacts/**` 不出现密钥原文；`apply_patch` 直接拒绝凭证路径，命令完整输出与审查报告落盘前对 `sk-*` 与 `key=value` 类明显密钥模式掩码；模型回复中的转述仍可能进入会话或报告文本
 - `apply_patch` 提交不是跨文件原子事务：内存预校验全成全败，提交中途失败仅能尽力回滚并依赖启动恢复日志
-- 工具完整输出预览/下载仅服务截断落盘的文本 artifact（单个上限 2 MiB；二进制/PDF/图片/无效 UTF-8 拒绝；不提供任意文件读取；旧 artifact 暂不随会话删除自动清理）；`toolCallId` 必须是原样落盘的安全标识（`[A-Za-z0-9_-]{1,120}` 且不含首尾 `_`；常见供应商 `call_*`/`toolu_*` 满足），异常标识的完整输出不提供在线预览/下载（工具卡片显示不可用提示）
+- 工具完整输出预览/下载仅服务截断落盘的文本 artifact（单个上限 2 MiB；二进制/PDF/图片/无效 UTF-8 拒绝；不提供任意文件读取）；`toolCallId` 必须是原样落盘的安全标识（`[A-Za-z0-9_-]{1,120}` 且不含首尾 `_`；常见供应商 `call_*`/`toolu_*` 满足），异常标识的完整输出不提供在线预览/下载（工具卡片显示不可用提示）
+- 删除会话（Web、`cra2 sessions delete` 或存储 API）在数据库删除成功后清理该会话的 artifacts：工具输出目录 `<dataDir>/artifacts/<sessionId>/`、快照备份、patch journal 恢复日志与失败备份、审查报告（`<dataDir>/artifacts/reviews/` 下记录路径）；清理严格校验 `sessionId` 与路径包含、不跟随符号链接/联接点，DB 删除失败时不触碰任何文件，不影响其它会话、工作区或数据目录外文件
 - 不支持 PDF、图片、音视频、二进制内容；不支持向量嵌入检索（预留接口）；不做 LSP/符号级索引
 - 上下文压缩有损（新 epoch 摘要 ≤4000 tokens，原始轨迹与旧 epoch 行保留在数据库）；本地服务仅绑定 127.0.0.1
 - 模型预设参数为可编辑参考值（来源见 [docs/MODELS.md](docs/MODELS.md)）：`context_window` 作为会话默认上下文预算（按会话当前模型动态求值；显式 `CRA2_MAX_CONTEXT_TOKENS` 设置时取两者较小值；无元数据回退 env 或 100000；不扣除 `max_output_tokens` 输出预留），`supports_vision` 仅作界面提示（v1 仍拒绝图片/二进制读取），`max_output_tokens` 配置后作为默认 `max_tokens` 上限（连通性探测不继承），供应商拒绝时可留空；“从供应商刷新模型”只读取已保存供应商的 `base_url` 与 key 并查询 `/models`（不联网拉取文档/价格），只向草稿追加缺失模型（字符串简写），不会自动删除本地模型或覆写模型参数

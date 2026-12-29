@@ -267,6 +267,7 @@ interface ToolResult {
 - 相对路径以工作区根解析；绝对路径、`~`、`..` 越界一律拒绝或走“工作区外访问”审批（默认拒绝；`full` 模式也需显式 `allowOutsideWorkspace` 规则才放行，硬拒绝数据目录/凭证）。
 - 隐藏文件：默认工具可见 `.github/` 等普通隐藏文件（原 H2 一刀切拒绝被修正）；**凭证类路径/模式**（`.env`、`.env.*`、`*.pem`、`*.key`、`id_rsa*`、`.npmrc`、`.netrc`、`credentials*`、`.ssh/`、`.aws/` 等）读取在所有模式下均需审批（除非显式允许规则）；审批通过后允许把内容返回给模型用于当前推理（内存中），但**持久化的事件/数据库/审批预览/diff/artifacts 必须对凭证值掩码脱敏**；可由设置扩展模式。**凭证类文件的写前快照不保存可恢复原文**：已存在文件不生成 `backup_path` 备份文件（快照记录 `redacted=true` 且无备份），回滚该文件会被拒绝（`StorageError` code=`unrecoverable`）；新建文件快照 `before_exists=false`（回滚仅删除新建文件，不涉及原文）；因此 `<dataDir>/artifacts/**` 不会出现密钥原文；`apply_patch` 预校验直接拒绝凭证路径。
 - 文件写入后父目录按需创建；路径规范化后不得逃出根；删除/移动等破坏性操作走 `apply_patch` 或 `run_command` 审批。
+- 会话删除时的磁盘 artifacts 清理只作用于 `<dataDir>/artifacts` 下可归属该会话的文件：工具输出目录 `<dataDir>/artifacts/<sessionId>/`、`snapshots/` 中该会话记录的备份、`patch-journals/` 中该会话记录的恢复日志/失败备份、`reviews/` 中该会话记录的审查报告；严格校验 `sessionId` 白名单/安全片段与词法+realpath 双重路径包含，不跟随符号链接/联接点，不触碰工作区、其它会话、未引用文件或数据目录外文件（见 §11.2）。
 - 这些路径约束与硬拒绝检查作用于工具参数与 `run_command` 的尽力命令解析，**不能约束任意 shell 语义产生的副作用**（本系统非沙箱，见 §17）。
 
 ### 6.3 文件格式与编码
@@ -398,6 +399,7 @@ interface Approval {
 - 审批请求会阻塞对应工具调用；用户取消 Run 时 pending approvals → cancelled；超时（默认 10 分钟，可配）→ expired 并回传模型“审批超时”。
 - 审批决定体 `{allow, scope: 'once'|'session_pattern', reason?}`；已处理（非 pending）的审批再次决定返回 409（见 §12.2）。
 - 审批 `preview` 与事件/审计记录中的凭证类值必须掩码脱敏；模型审批仅展示掩码（本系统默认不审批 key 输入，key 走配置）。
+- diff 预览：`write_file`（按新文件内容）与 `edit_file`（按 `old_string` → `new_string` 片段）由 `diff` 库生成标准 unified diff（`---`/`+++` 头与 `@@` hunk，覆盖新增、编辑、删除行与无末尾换行），超长预览按 4000 字符上限硬截断（避免拆分 UTF-16 代理对，保留边界行部分内容）并标注 `…[preview truncated]`；`apply_patch` 展示补丁原文。
 
 ## 8. 上下文工程与缓存
 
@@ -524,15 +526,16 @@ interface MemoryEntry {
   - 路径解析与越界检查以该根为准；数据目录/凭证类路径硬拒绝与审批策略仍生效；根外路径一律拒绝（不自动扩大根）。
   - 报告中的路径统一规范化为 POSIX 相对根路径；stdin 使用 `<stdin>`。
 - 形态（与旧 H2 `crw review` 对齐）：
-  1. 单个文件 / stdin → 内联快审（内容嵌入 prompt，带行号，上限 2000 行，超出截断并提示；stdin 的 file 字段为 `<stdin>`）；
+  1. 单个文件 / stdin → 内联快审（内容嵌入 prompt，带行号；与 `read_file` 同口径的 **2000 行 / 64 KiB** 双上限与单行 2000 字符上限，超出按行/字节安全截断并在 prompt 中明确标注“内容因行数/字节上限被截断”，不会把超出预算的内容送入首调用；stdin 同样受行数/字节/单行上限约束，stdin 的 file 字段为 `<stdin>`）；
   2. 多个路径或目录 → 整项目一次会话（递归扫描，跳过隐藏/忽略/二进制/数据目录；规模闸门默认 200 文件 / 8 MiB；给文件清单，模型用工具按需读取；工具轮次预算 30）；`--per-file` 回退逐文件隔离形态（每个文件独立审查后再合并，单文件失败不影响其他文件结果）。
 - **执行与权限（无交互/headless 语义）**：
   - 默认静态审查：不启用 `run_command`（等效 `--no-exec` 为默认值）；`--allow-exec` 显式开启 `run_command`。
   - `--permission ask|auto|full` 均可接受（默认 `auto`），但**无交互/headless 环境中任何需要审批的动作一律 DENY 并附原因**（绝不阻塞等待）：`ask` 下命令全部拒绝；`auto` 下仅 low 风险命令自动允许，medium/high 拒绝；`full` 下自动允许普通命令，但硬拒绝与凭证/工作区外门禁仍生效（除非显式允许规则）。
   - 审查不修改文件；若用户要求修复，可一键“创建修复会话”（以 findings 为输入进入编辑模式，不自动改文件）。
 - **输出契约（内部始终结构化）**：
-  - 无论 `--json` 还是 Markdown 模式，运行器都先产出同一内部 `ReviewResult` 并用 Zod strict 校验（severity 枚举、非空 issue/location、summary 必填）；模型输出无效则带错误清单**重试一次**，仍失败按运行失败处理（退出码 2）。
+  - 无论 `--json` 还是 Markdown 模式，运行器都先产出同一内部 `ReviewResult` 并用 Zod strict 校验（severity 枚举、非空 issue/location、`files` 至少 1 项、`summary` 非空且不能仅含空白）；模型输出无效则带错误清单**重试一次**，仍失败按运行失败处理（退出码 2）。
   - **同一份已校验 ReviewResult** 渲染为 JSON（`--json`）或分级 Markdown 报告（默认/`-o`）；Web 审查页与导出复用同一结果，不另走文本解析。
+  - 运行失败统一抛 `ReviewError`（`exitCode=2`）；未预期错误按来源分类为 `storage_error`（存储层/SQLite；TaskError 以 `source='storage'` 保留 StorageError 来源，避免与 LLM HTTP 404 的 `not_found`→`model_error` 冲突）、`internal_error`（编程/内部错误）与 `io_error`（文件系统/网络 I/O），不再把存储或内部错误笼统归为 `io_error`。
 
 ```json
 {
@@ -569,14 +572,15 @@ interface MemoryEntry {
 - `file_snapshots(id, session_id, run_id, turn_id, path, before_exists, before_hash, after_hash, backup_path, redacted, created_at)` — write/edit/apply_patch 写前快照，支持按 turn 回滚（凭证类路径 `redacted=1`、不写备份文件且已存在文件不可回滚，见 §6.2）
 - `patch_journal(id, session_id, run_id, tool_call_id, status, entries_json, journal_path, created_at, finished_at)` — apply_patch 提交日志；启动时恢复未完成项
 - `memories(id, scope, project_id, kind, key, content, evidence_json, status, origin, quarantined, supersedes_id, valid_from, valid_until, importance, created_at, updated_at, last_used_at, access_count, deleted_at)` + `memories_fts`（FTS5 虚表；CJK 用 trigram，SQLite ≥3.34）+ `memory_events(id, memory_id, session_id, action, before_json, after_json, actor, created_at)`（append-only）
-- `reviews(id, run_id, session_id, workspace_id, kind, target_json, result_json, report_path, created_at)`
+- `reviews(id, run_id, session_id, workspace_id, kind, target_json, result_json, report_path, created_at)` — 迁移 v7 仅规范化旧版空 `ReviewResult` 行（顶层仅含 `files`/`summary` 且按 `target_json.files` 补齐占位文件项与非空摘要），新写入仍按严格 schema 校验；其它结构问题（含未知顶层字段、损坏行）不重写、读取时继续报 `invalid_data`
 - **无 SQLite `settings` 表**：`settings.json`（及 `models.json`/`env-vars.json`）为唯一用户配置真源（§5.1）；读取 Zod 校验，写入校验后原子替换并备份。
 - 大文本/完整工具输出/快照/patch 恢复日志放磁盘 `<dataDir>/artifacts/`（默认 `~/.cra2/artifacts/`），DB 存路径与摘要；对话与注入消息正文按字面存 `messages.content_json`（重建仅用已存字节）。
 - **迁移分阶段**：M2 建 `schema_migrations`/`workspaces`/`approvals`/`file_snapshots`/`patch_journal` 与迁移框架；M3 扩展 `sessions`/`messages`/`turns`/`runs`/`events`/`call_usage`/`context_snapshots`/`memories`/`memories_fts`/`memory_events`；M4 建 `reviews`。跨表 id 在早期迁移中为逻辑引用，建表顺序由迁移保证。
 
 ### 11.2 会话生命周期
 
-- 新建/选择 workspace；会话标题可自动生成/重命名；会话列表/搜索/归档/删除（删除级联清理并确认）。
+- 新建/选择 workspace；会话标题可自动生成/重命名；会话列表/搜索/归档/删除（删除确认后级联清理该会话 DB 行与磁盘 artifacts）。
+- 会话删除的 artifacts 清理：在 DB 事务内先收集该会话引用的 artifact 路径（`file_snapshots.backup_path`、`patch_journal` 的恢复日志与 entries `backupPath`、`reviews.report_path`）并删除会话相关表/会话行；**仅在 DB 删除成功后**清理磁盘文件——本会话工具输出目录 `<dataDir>/artifacts/<sessionId>/`（仅当 `sessionId` 通过安全标识白名单且与安全文件片段一致时）、`artifacts/snapshots/`、`artifacts/patch-journals/`、`artifacts/reviews/` 下的对应直接子文件（词法 + realpath 严格包含、不跟随符号链接/联接点、跳过缺失与伪造路径）；DB 删除失败/回滚时不触碰任何文件；清理为 best-effort（错误经诊断回调上报：server 写 logger、CLI 写 stderr 警告，且诊断回调异常被隔离，不回滚已提交的 DB 删除），不影响其它会话、工作区或数据目录外文件。
 - 模型切换：`PATCH /api/sessions/:id` 接受 `modelRef`，**保留历史**，发 `session.model_changed` 事件，并按目标模型的 `context_window`（显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限；显式会话覆盖仍优先）动态重估有效上下文预算（`reEvaluatedBudget` 按切换前后有效预算比较；不再把全局预算快照写死到会话字段，迁移 v6 清空旧版自动写入的 `sessions.max_context_tokens`；必要时在下一次调用前触发压缩），不重写旧消息。
 - 自动保留：每次消息/事件写入即持久化；进程重启后可恢复未完成 run（标记 `interrupted`，不自动重发请求）；pending approvals 按过期/取消处理（不自动放行）。服务运行期间（数据目录存在存活 `server.lock`）CLI 只读命令（`cra2 sessions`、`cra2 review`）不会执行启动恢复，避免破坏活动 run 与待审批；无存活服务时 CLI 打开存储仍正常执行恢复（见 §14）。
 - Undo：作废上一个 turn（逻辑提示词视图跳过该 turn 消息 + 追加 `turn.undone` 事件）；若逻辑前缀变化则发 `cache.prefix_changed`（`reason='undo'`）；该 turn 的文件变更按 `file_snapshots` 恢复（需确认）；不物理删除历史与事件。
