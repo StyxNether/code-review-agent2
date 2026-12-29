@@ -600,6 +600,97 @@ describe('workspaces, sessions and files', () => {
   });
 });
 
+describe('per-model context budget linkage', () => {
+  it('honors the ServerOptions.maxContextTokens override over model metadata', async () => {
+    const t = await createTestServer({ extraOptions: { maxContextTokens: 123_456 } });
+    try {
+      const configured = await api(t.server, '/api/config', {
+        method: 'PUT',
+        json: {
+          models: {
+            default: 'Big/model',
+            providers: [
+              {
+                name: 'Big',
+                base_url: 'http://127.0.0.1:1',
+                api_key: 'sk-test-secret-key-1234',
+                models: [{ name: 'model', context_window: 500_000 }],
+              },
+            ],
+          },
+        },
+      });
+      expect(configured.status).toBe(200);
+      const { sessionId } = await createWorkspaceAndSession(t.server, t.workspaceDir);
+      const detail = await jsonOf<{ maxContextTokens: number }>(
+        await api(t.server, `/api/sessions/${sessionId}`),
+      );
+      expect(detail.maxContextTokens).toBe(123_456);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it('derives the effective budget from context_window and re-evaluates on model switch', async () => {
+    const t = await createTestServer();
+    try {
+      const configured = await api(t.server, '/api/config', {
+        method: 'PUT',
+        json: {
+          models: {
+            default: 'Big/model-a',
+            providers: [
+              {
+                name: 'Big',
+                base_url: 'http://127.0.0.1:1',
+                api_key: 'sk-test-secret-key-1234',
+                models: [
+                  { name: 'model-a', context_window: 500_000 },
+                  { name: 'model-b', context_window: 200_000 },
+                  { name: 'model-c', context_window: 200_000 },
+                ],
+              },
+            ],
+          },
+        },
+      });
+      expect(configured.status).toBe(200);
+      const { sessionId } = await createWorkspaceAndSession(t.server, t.workspaceDir);
+      const detailA = await jsonOf<{ maxContextTokens: number }>(
+        await api(t.server, `/api/sessions/${sessionId}`),
+      );
+      expect(detailA.maxContextTokens).toBe(500_000);
+
+      const switched = await api(t.server, `/api/sessions/${sessionId}`, {
+        method: 'PATCH',
+        json: { modelRef: 'Big/model-b' },
+      });
+      expect(switched.status).toBe(200);
+      const detailB = await jsonOf<{ maxContextTokens: number }>(
+        await api(t.server, `/api/sessions/${sessionId}`),
+      );
+      expect(detailB.maxContextTokens).toBe(200_000);
+
+      // Switching to a model with the same window reports no budget change.
+      const sameBudget = await api(t.server, `/api/sessions/${sessionId}`, {
+        method: 'PATCH',
+        json: { modelRef: 'Big/model-c' },
+      });
+      expect(sameBudget.status).toBe(200);
+      const events = await jsonOf<{
+        events: Array<{ type: string; data: Record<string, unknown> }>;
+      }>(await api(t.server, `/api/sessions/${sessionId}/events?after=0`));
+      const switches = events.events.filter((event) => event.type === 'session.model_changed');
+      expect(switches.map((event) => event.data)).toEqual([
+        { from: 'Big/model-a', to: 'Big/model-b', reEvaluatedBudget: true },
+        { from: 'Big/model-b', to: 'Big/model-c', reEvaluatedBudget: false },
+      ]);
+    } finally {
+      await t.cleanup();
+    }
+  });
+});
+
 describe('memory and usage endpoints', () => {
   it('supports memory CRUD, search, soft delete and quarantine confirmation', async () => {
     const t = await createTestServer();

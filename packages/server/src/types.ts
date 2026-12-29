@@ -30,7 +30,10 @@ export interface ServerOptions {
   token?: string;
   /** Built SPA directory; defaults to `packages/web/dist`. */
   webDistDir?: string;
-  /** Override the context token budget (default from config `CRA2_MAX_CONTEXT_TOKENS`). */
+  /**
+   * Test/fixture override for the context token budget (wins over model
+   * `context_window` metadata). Default resolves per model in core config.
+   */
   maxContextTokens?: number;
   /** SSE heartbeat comment interval in ms (default 15000). */
   heartbeatMs?: number;

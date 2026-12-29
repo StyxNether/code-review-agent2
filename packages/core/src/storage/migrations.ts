@@ -255,6 +255,14 @@ export const MIGRATIONS: readonly Migration[] = [
     name: 'm7_snapshot_redaction',
     statements: [`ALTER TABLE file_snapshots ADD COLUMN redacted INTEGER NOT NULL DEFAULT 0`],
   },
+  {
+    version: 6,
+    name: 'm8_clear_legacy_context_budget',
+    // Earlier versions materialized the global CRA2_MAX_CONTEXT_TOKENS value
+    // into sessions.max_context_tokens on model switches; budgets are now
+    // resolved dynamically per model, so clear those stale snapshots.
+    statements: [`UPDATE sessions SET max_context_tokens = NULL`],
+  },
 ];
 
 export interface MigrationResult {

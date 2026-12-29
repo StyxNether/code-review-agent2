@@ -23,8 +23,14 @@ import { generateSummary, type ContextSummarizer, type SummaryFallbackReason } f
 export interface ContextManagerOptions {
   database: StorageDatabase;
   sessions: SessionStore;
-  /** Injected max context token budget (default 100000). */
+  /** Fallback max context token budget when no model metadata resolves (default 100000). */
   maxContextTokens?: number;
+  /**
+   * Optional per-model budget resolver (e.g. `context_window` capped by an
+   * explicit env budget; Design §8.2). Sessions without an explicit
+   * `max_context_tokens` override derive their budget from this resolver.
+   */
+  modelBudget?: (modelRef: string) => number | undefined;
   /** Compaction trigger fraction of the budget (default 0.8). */
   compactionThreshold?: number;
   /** Hard cap for generated summaries in tokens (default 4000). */
@@ -70,8 +76,13 @@ export interface ContextManager {
   readonly maxContextTokens: number;
   readonly compactionThreshold: number;
   readonly summaryMaxTokens: number;
-  /** Effective context token budget for a session (per-session override or manager default). */
+  /**
+   * Effective context token budget for a session: explicit per-session
+   * override, otherwise the model budget resolver, otherwise the fallback.
+   */
   effectiveMaxContextTokens(sessionId: string): number;
+  /** Default budget for a model reference, ignoring per-session overrides. */
+  budgetForModelRef(modelRef: string): number;
   loadLogicalHistory(sessionId: string): MessageRecord[];
   prepareCall(sessionId: string, input: PrepareCallInput): Promise<PreparedCall>;
   appendInjected(sessionId: string, input: AppendInjectedInput): Promise<{ message: MessageRecord }>;
@@ -175,6 +186,13 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
   const compactionThreshold = options.compactionThreshold ?? 0.8;
   const summaryMaxTokens = options.summaryMaxTokens ?? 4000;
 
+  function budgetForModelRef(modelRef: string): number {
+    const resolved = options.modelBudget?.(modelRef);
+    return resolved !== undefined && Number.isFinite(resolved) && resolved > 0
+      ? resolved
+      : maxContextTokens;
+  }
+
   const eventListeners = new Set<(event: EventRecord) => void>();
   if (options.onEvent !== undefined) {
     eventListeners.add(options.onEvent);
@@ -234,9 +252,11 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
     compactionThreshold,
     summaryMaxTokens,
 
+    budgetForModelRef,
+
     effectiveMaxContextTokens(sessionId) {
       const session = requireSession(sessionId);
-      return session.maxContextTokens ?? maxContextTokens;
+      return session.maxContextTokens ?? budgetForModelRef(session.modelRef);
     },
 
     loadLogicalHistory,
@@ -393,7 +413,10 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
 
     needsCompaction(sessionId, compactOptions = {}) {
       const session = requireSession(sessionId);
-      const budget = compactOptions.maxContextTokens ?? session.maxContextTokens ?? maxContextTokens;
+      const budget =
+        compactOptions.maxContextTokens ??
+        session.maxContextTokens ??
+        budgetForModelRef(session.modelRef);
       if (budget <= 0) {
         return false;
       }

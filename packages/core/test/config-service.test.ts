@@ -566,6 +566,111 @@ describe('CRA2_* numeric env fallbacks', () => {
   });
 });
 
+describe('per-model context budget resolution', () => {
+  const budgetModels = {
+    default: 'DeepSeek/deepseek-flash',
+    providers: [
+      {
+        name: 'DeepSeek',
+        base_url: 'https://api.deepseek.com',
+        api_key: 'sk-inline-key-1234',
+        models: [
+          'deepseek-flash',
+          { name: 'custom-object', context_window: 300_000 },
+          { name: 'explicit-empty' },
+        ],
+      },
+      {
+        name: 'Local',
+        base_url: 'https://local.test/v1',
+        api_key: 'sk-local',
+        models: [{ name: 'deepseek-flash', context_window: 128_000 }],
+      },
+    ],
+  };
+
+  it('resolves context_window from object entries, shorthand presets and returns undefined when unknown', () => {
+    const service = createService();
+    service.writeModels(budgetModels);
+    expect(service.getModelContextWindow('DeepSeek/custom-object')).toBe(300_000);
+    // Shorthand string entries inherit preset metadata; object entries are explicit.
+    expect(service.getModelContextWindow('DeepSeek/deepseek-flash')).toBe(1_048_576);
+    expect(service.getModelContextWindow('Local/deepseek-flash')).toBe(128_000);
+    expect(service.getModelContextWindow('DeepSeek/explicit-empty')).toBeUndefined();
+    expect(service.getModelContextWindow('DeepSeek/missing')).toBeUndefined();
+    expect(service.getModelContextWindow('Unknown/model')).toBeUndefined();
+    expect(service.getModelContextWindow('bad-ref')).toBeUndefined();
+  });
+
+  it('derives model budgets: context_window default, explicit env cap, fallback', () => {
+    const service = createService();
+    service.writeModels(budgetModels);
+    expect(service.getExplicitMaxContextTokens()).toBeUndefined();
+    // Without an explicit env budget, model metadata supplies the default (not 100k).
+    expect(service.getModelBudget('DeepSeek/deepseek-flash')).toBe(1_048_576);
+    expect(service.getModelBudget('DeepSeek/custom-object')).toBe(300_000);
+
+    // An explicit env budget caps the model window.
+    const capped = createService({ env: { CRA2_MAX_CONTEXT_TOKENS: '200000' } });
+    capped.writeModels(budgetModels);
+    expect(capped.getExplicitMaxContextTokens()).toBe(200_000);
+    expect(capped.getModelBudget('DeepSeek/deepseek-flash')).toBe(200_000);
+
+    // An explicit env budget larger than the window still yields the window.
+    const raised = createService({ env: { CRA2_MAX_CONTEXT_TOKENS: '2000000' } });
+    raised.writeModels(budgetModels);
+    expect(raised.getModelBudget('DeepSeek/deepseek-flash')).toBe(1_048_576);
+    expect(raised.getModelBudget('DeepSeek/explicit-empty')).toBe(2_000_000);
+    // No model metadata and no explicit env: legacy 100k default.
+    expect(service.getModelBudget('DeepSeek/explicit-empty')).toBe(100_000);
+    expect(service.getModelBudget('Unknown/model')).toBe(100_000);
+  });
+
+  it('resolves preset hints for env-fallback model refs without models.json', () => {
+    const service = createService({ env: { CRA2_DEEPSEEK_API_KEY: 'sk-env-key-1234' } });
+    expect(service.getModelContextWindow('Environment/deepseek-flash')).toBe(1_048_576);
+    expect(service.getModelBudget('Environment/deepseek-flash')).toBe(1_048_576);
+    expect(service.getModelContextWindow('DeepSeek/deepseek-flash')).toBe(1_048_576);
+    // Ambiguous preset model names still resolve when all presets agree (glm-5.3).
+    expect(service.getModelContextWindow('Environment/glm-5.3')).toBe(1_000_000);
+    expect(service.getModelContextWindow('Environment/unknown-model')).toBeUndefined();
+  });
+
+  it('does not inherit preset metadata for object entries even when the provider matches a preset', () => {
+    const service = createService();
+    service.writeModels({
+      default: 'Kimi/kimi-k3',
+      providers: [
+        {
+          name: 'Kimi',
+          base_url: 'https://api.moonshot.cn/v1',
+          api_key: 'sk-test-key-1234',
+          models: [{ name: 'kimi-k3' }, 'kimi-k2.6'],
+        },
+      ],
+    });
+    // Object entry without context_window is explicit: no preset (1,048,576) inheritance.
+    expect(service.getModelContextWindow('Kimi/kimi-k3')).toBeUndefined();
+    expect(service.getModelBudget('Kimi/kimi-k3')).toBe(100_000);
+    // Shorthand string entry still inherits preset metadata (262,144).
+    expect(service.getModelContextWindow('Kimi/kimi-k2.6')).toBe(262_144);
+    expect(service.getModelBudget('Kimi/kimi-k2.6')).toBe(262_144);
+  });
+
+  it('treats a corrupt models.json as unknown metadata instead of falling back to presets', () => {
+    const service = createService();
+    writeFileSync(service.paths.modelsPath, '{ invalid json', 'utf8');
+    expect(service.getModelContextWindow('DeepSeek/deepseek-flash')).toBeUndefined();
+    expect(service.getModelBudget('DeepSeek/deepseek-flash')).toBe(100_000);
+  });
+
+  it('rejects malformed explicit budget env values through the budget resolver', () => {
+    const service = createService({ env: { CRA2_MAX_CONTEXT_TOKENS: '-5' } });
+    expect(() => service.getExplicitMaxContextTokens()).toThrowError(ConfigError);
+    expect(() => service.getModelBudget('DeepSeek/deepseek-flash')).toThrowError(ConfigError);
+  });
+});
+
 describe('env-stored keys and env-vars.json registry', () => {
   it('registers env var name + timestamp without storing the value', async () => {
     const calls: Array<{ op: string; name: string; value?: string }> = [];

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { Approval } from '@cra2/protocol';
 import {
   createStorage,
+  MIGRATIONS,
   openStorageDatabase,
   recoverIncompletePatchJournals,
   runMigrations,
@@ -68,9 +69,9 @@ describe('SQLite storage foundation', () => {
       const migrations = sqlite
         .prepare('SELECT version FROM schema_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3, 4, 5]);
-      expect(storage.database.migrationResult.appliedVersions).toEqual([1, 2, 3, 4, 5]);
-      expect(storage.database.migrationResult.currentVersion).toBe(5);
+      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(storage.database.migrationResult.appliedVersions).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(storage.database.migrationResult.currentVersion).toBe(6);
     } finally {
       storage.close();
     }
@@ -83,9 +84,35 @@ describe('SQLite storage foundation', () => {
     const second = openStorageDatabase({ dataDir });
     try {
       expect(second.migrationResult.appliedVersions).toEqual([]);
-      expect(second.migrationResult.currentVersion).toBe(5);
+      expect(second.migrationResult.currentVersion).toBe(6);
     } finally {
       second.close();
+    }
+  });
+
+  it('migration v6 clears legacy auto-materialized session budgets', () => {
+    const dataDir = makeTempDir('storage-budget-migration');
+    const legacy = openStorageDatabase({ dataDir, migrations: MIGRATIONS.slice(0, 5) });
+    try {
+      legacy.sqlite
+        .prepare(
+          `INSERT INTO sessions (id, title, model_ref, permission_mode, status, created_at, updated_at, max_context_tokens)
+           VALUES ('sess-legacy', 'legacy', 'DeepSeek/deepseek-flash', 'auto', 'active', '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z', 100000)`,
+        )
+        .run();
+    } finally {
+      legacy.close();
+    }
+    const upgraded = openStorageDatabase({ dataDir });
+    try {
+      expect(upgraded.migrationResult.appliedVersions).toEqual([6]);
+      expect(upgraded.migrationResult.currentVersion).toBe(6);
+      const row = upgraded.sqlite
+        .prepare("SELECT max_context_tokens AS budget FROM sessions WHERE id = 'sess-legacy'")
+        .get() as { budget: number | null };
+      expect(row.budget).toBeNull();
+    } finally {
+      upgraded.close();
     }
   });
 
@@ -104,7 +131,7 @@ describe('SQLite storage foundation', () => {
       const row = database.sqlite.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as {
         v: number;
       };
-      expect(row.v).toBe(5);
+      expect(row.v).toBe(6);
     } finally {
       database.close();
     }

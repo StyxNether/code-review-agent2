@@ -732,6 +732,48 @@ describe('context manager: compaction and epochs', () => {
     }
   });
 
+  it('resolves effective budgets dynamically from the model resolver and session overrides', async () => {
+    const clock = makeClock();
+    const { storage, manager } = makeManager(makeTempDir('ctx-model-budget'), {
+      maxContextTokens: 1000,
+      compactionThreshold: 0.8,
+      clock: clock.clock,
+      modelBudget: (modelRef: string) => {
+        if (modelRef === 'Big/model') return 5000;
+        if (modelRef === 'Small/model') return 500;
+        return undefined;
+      },
+    });
+    try {
+      const session = await storage.sessions.createSession({ modelRef: 'Big/model' });
+      expect(manager.budgetForModelRef('Big/model')).toBe(5000);
+      expect(manager.budgetForModelRef('Unknown/model')).toBe(1000); // fallback default
+      expect(manager.effectiveMaxContextTokens(session.id)).toBe(5000);
+
+      await manager.prepareCall(session.id, { systemPrompt: 'sys', tools });
+      await storage.sessions.recordCallUsage({
+        sessionId: session.id,
+        model: 'Big/model',
+        usage: { inputTokens: 3000, outputTokens: 100 },
+      });
+      clock.advance(1000);
+      // 3100 < 0.8 * 5000 (4000): no compaction with the model-derived budget.
+      expect(manager.needsCompaction(session.id)).toBe(false);
+
+      // A model switch changes the effective budget dynamically (no stored snapshot).
+      await storage.sessions.updateSession(session.id, { modelRef: 'Small/model' });
+      expect(manager.effectiveMaxContextTokens(session.id)).toBe(500);
+      expect(manager.needsCompaction(session.id)).toBe(true); // 3100 >= 0.8 * 500
+
+      // Explicit per-session override still wins over model metadata.
+      await storage.sessions.updateSession(session.id, { maxContextTokens: 10_000 });
+      expect(manager.effectiveMaxContextTokens(session.id)).toBe(10_000);
+      expect(manager.needsCompaction(session.id)).toBe(false);
+    } finally {
+      storage.close();
+    }
+  });
+
   it('aborts compaction when concurrent appends/undos arrive during summarization', async () => {
     const { storage, manager } = makeManager(makeTempDir('ctx-compact-race'));
     try {

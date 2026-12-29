@@ -758,7 +758,7 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
                   <div>
                     <span className="field-label">模型清单与参数（{provider.models.length}）</span>
                     <span className="muted small-text">
-                      留空表示使用默认策略；上下文窗口 / 最大输出为参考值，可直接修改
+                      留空表示使用默认策略；上下文窗口用于会话默认上下文预算，最大输出为参考值，均可直接修改
                     </span>
                   </div>
                   <button type="button" className="btn small" onClick={() => addModel(index)}>
@@ -1020,6 +1020,7 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
         <ul className="plain-list">
           <li>settings.json 与 models.json 是用户配置的唯一真源，写入前经严格校验并原子替换 + 备份。</li>
           <li>模型条目支持 name / thinking / temperature / context_window / max_output_tokens / supports_tools / supports_vision 字段；预设值为可编辑参考值，以供应商实际能力为准。</li>
+          <li>context_window 作为会话默认上下文预算（按会话当前模型动态生效；显式设置 CRA2_MAX_CONTEXT_TOKENS 时取两者较小值，未配置上下文窗口时回退 env 或 100000）。</li>
           <li>API Key 只显示掩码；环境变量存储可在首次引导或此处选择，并登记到 env-vars.json（不存值），同时清除 models.json 中的明文 key。</li>
           <li>默认权限模式下，会话可单独切换权限模式并记录 permission.mode_changed 审计事件。</li>
           <li>命令超时优先级：工具 timeout_ms &gt; settings.json command.timeoutMs &gt; CRA2_EXEC_TIMEOUT（秒）&gt; 120000ms。</li>

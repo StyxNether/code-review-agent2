@@ -44,7 +44,6 @@ function setup(prefix = 'sess-svc'): {
     snapshots: storage.snapshots,
     context,
     clock: clock.clock,
-    maxContextTokens: 1000,
   });
   return { storage, context, service, clock };
 }
@@ -102,6 +101,70 @@ describe('session service', () => {
       expect(same.from).toBe('Kimi/kimi-k2.6');
       const events = storage.sessions.listEvents(session.id).filter((e) => e.type === 'session.model_changed');
       expect(events).toHaveLength(2);
+    } finally {
+      storage.close();
+    }
+  });
+
+  it('re-evaluates budgets from model metadata on switch without materializing a global snapshot', async () => {
+    const storage = createStorage({ dataDir: makeTempDir('sess-model-budget') });
+    const context = createContextManager({
+      database: storage.database,
+      sessions: storage.sessions,
+      maxContextTokens: 1000,
+      modelBudget: (modelRef) => {
+        if (modelRef === 'Big/model') return 5000;
+        if (modelRef === 'Small/model' || modelRef === 'Peer/model') return 400;
+        return undefined;
+      },
+    });
+    const service = createSessionService({
+      database: storage.database,
+      sessions: storage.sessions,
+      snapshots: storage.snapshots,
+      context,
+    });
+    try {
+      const session = await service.createSession({ modelRef: 'Big/model' });
+      expect(context.effectiveMaxContextTokens(session.id)).toBe(5000);
+
+      const switched = await service.switchModel(session.id, { modelRef: 'Small/model' });
+      expect(switched.reEvaluatedBudget).toBe(true);
+      expect(switched.session.maxContextTokens).toBeUndefined();
+      expect(switched.event?.data).toEqual({
+        from: 'Big/model',
+        to: 'Small/model',
+        reEvaluatedBudget: true,
+      });
+      expect(context.effectiveMaxContextTokens(session.id)).toBe(400);
+
+      // Same resolved budget across models: event reports no budget change.
+      const peer = await service.switchModel(session.id, { modelRef: 'Peer/model' });
+      expect(peer.reEvaluatedBudget).toBe(false);
+      expect(peer.event?.data).toEqual({
+        from: 'Small/model',
+        to: 'Peer/model',
+        reEvaluatedBudget: false,
+      });
+      expect(context.effectiveMaxContextTokens(session.id)).toBe(400);
+
+      // Unknown metadata falls back to the manager default (1000).
+      const fallback = await service.switchModel(session.id, { modelRef: 'Unknown/model' });
+      expect(fallback.reEvaluatedBudget).toBe(true);
+      expect(context.effectiveMaxContextTokens(session.id)).toBe(1000);
+
+      // Explicit per-session override still wins and survives later model switches.
+      const explicit = await service.switchModel(session.id, {
+        modelRef: 'Big/model',
+        maxContextTokens: 200,
+      });
+      expect(explicit.reEvaluatedBudget).toBe(true);
+      expect(explicit.session.maxContextTokens).toBe(200);
+      expect(context.effectiveMaxContextTokens(session.id)).toBe(200);
+      const keepOverride = await service.switchModel(session.id, { modelRef: 'Small/model' });
+      expect(keepOverride.reEvaluatedBudget).toBe(false);
+      expect(keepOverride.session.maxContextTokens).toBe(200);
+      expect(context.effectiveMaxContextTokens(session.id)).toBe(200);
     } finally {
       storage.close();
     }

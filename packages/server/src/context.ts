@@ -99,11 +99,17 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
   const dataDir = config.paths.dataDir;
   mkdirSync(appHome, { recursive: true });
   const settings = config.readSettings().settings;
-  const budget = options.maxContextTokens ?? config.getMaxContextTokens();
+  // ServerOptions.maxContextTokens is a test/fixture override; otherwise each
+  // session resolves its budget from the current model's context_window (Design §8.2).
+  const budgetOverride = options.maxContextTokens;
+  const budget = budgetOverride ?? config.getMaxContextTokens();
+  const resolveModelBudget = (modelRef: string): number =>
+    budgetOverride ?? config.getModelBudget(modelRef);
   const context = createContextManager({
     database: storage.database,
     sessions: storage.sessions,
     maxContextTokens: budget,
+    modelBudget: resolveModelBudget,
     compactionThreshold: settings.compaction.threshold,
     // Resolve the model per session at compaction time so session model
     // switches apply to the next archive summary.
@@ -153,7 +159,6 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     context,
     reviews: storage.reviews,
     clock: storage.database.clock,
-    maxContextTokens: budget,
     memoryExtractor: sessionMemoryExtractor,
     onMemoryExtractionError: ({ sessionId, error }) => {
       logger.error(`会话 ${sessionId} 自动记忆提取异常`, error);

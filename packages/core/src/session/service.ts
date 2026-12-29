@@ -23,8 +23,6 @@ export interface SessionServiceOptions {
   /** Optional review store used to include findings in exports. */
   reviews?: ReviewStore;
   clock?: () => Date;
-  /** Current max context token budget used for compaction checks after model switches. */
-  maxContextTokens?: number;
   /** Optional archive-time memory extractor (Design §9.3); failures never fail archive. */
   memoryExtractor?: SessionMemoryExtractorPort;
   /** Observable sink when a custom extractor throws unexpectedly. */
@@ -129,8 +127,14 @@ export function createSessionService(options: SessionServiceOptions): SessionSer
       }
       const result = await database.writeTransaction(async () => {
         const session = requireSession(sessionId);
-        const currentBudget = session.maxContextTokens ?? options.maxContextTokens;
-        const reEvaluatedBudget = newBudget !== undefined && newBudget !== currentBudget;
+        // Budgets are resolved dynamically (explicit per-session override,
+        // else the model's context_window / env fallback), so compare the
+        // effective budget before and after the switch for truthful events.
+        const currentEffective =
+          session.maxContextTokens ?? context.budgetForModelRef(session.modelRef);
+        const nextEffective =
+          newBudget ?? session.maxContextTokens ?? context.budgetForModelRef(modelRef);
+        const reEvaluatedBudget = nextEffective !== currentEffective;
         const modelChanged = session.modelRef !== modelRef;
         let updated = session;
         if (modelChanged || newBudget !== undefined) {
@@ -149,7 +153,8 @@ export function createSessionService(options: SessionServiceOptions): SessionSer
         }
         return { session: updated, from: session.modelRef, reEvaluatedBudget, event };
       });
-      // The persisted per-session budget is now honored by ContextManager.
+      // ContextManager resolves the budget dynamically; re-check compaction
+      // against the post-switch budget with the latest recorded usage.
       const needsCompaction = context.needsCompaction(sessionId);
       return {
         session: result.session,

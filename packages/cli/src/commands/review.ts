@@ -146,6 +146,7 @@ export async function runReview(
       database: storage.database,
       sessions: storage.sessions,
       maxContextTokens: core.config.getMaxContextTokens(),
+      modelBudget: (modelRef) => core.config.getModelBudget(modelRef),
       compactionThreshold: settings.compaction.threshold,
       summarizer: createLlmSummarizer({ model: llm }),
       onSummaryFallback: ({ reason, errorMessage }) => {

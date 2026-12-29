@@ -140,6 +140,12 @@ export function ChatView({
       messages: messagesFromDetail(detailRes),
       usage: detailRes.usage,
       running,
+      // The session detail carries the authoritative effective budget after
+      // model switches; sync the last status snapshot so it does not keep
+      // showing the previous model's budget until the next run starts.
+      ...(prev.status !== undefined
+        ? { status: { ...prev.status, maxContextTokens: detailRes.maxContextTokens } }
+        : {}),
       ...(running ? {} : { streaming: {} }),
     }));
   }, [sessionId]);

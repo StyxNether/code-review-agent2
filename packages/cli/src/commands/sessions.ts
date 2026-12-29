@@ -57,6 +57,7 @@ function openSessions(io: CliIo, deps: CliDeps): SessionCliResources {
       database: storage.database,
       sessions: storage.sessions,
       maxContextTokens,
+      modelBudget: (modelRef) => config.getModelBudget(modelRef),
       compactionThreshold: settings.compaction.threshold,
     });
     const service = createSessionService({
@@ -66,7 +67,6 @@ function openSessions(io: CliIo, deps: CliDeps): SessionCliResources {
       context,
       reviews: storage.reviews,
       clock: storage.database.clock,
-      maxContextTokens,
     });
     return { storage, service, appHome: config.paths.appHome, close: () => storage.close() };
   } catch (error) {

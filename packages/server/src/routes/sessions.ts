@@ -166,10 +166,10 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
         }
       }
       if (body.modelRef !== undefined && body.modelRef !== session.modelRef) {
-        const budget = ctx.options.maxContextTokens ?? ctx.config.getMaxContextTokens();
+        // Budgets are re-evaluated dynamically from the target model's
+        // context_window inside switchModel; no global budget is materialized.
         const switched = await ctx.sessionService.switchModel(sessionId, {
           modelRef: body.modelRef,
-          maxContextTokens: budget,
         });
         session = switched.session;
         needsCompaction = switched.needsCompaction;
