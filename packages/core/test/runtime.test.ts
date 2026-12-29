@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   LLMError,
@@ -13,6 +13,7 @@ import {
   createTaskRuntime,
   type AgentEvent,
   type SessionAgent,
+  type SessionAgentDiagnostic,
   type ToolDef,
 } from '../src/index.js';
 import { makeTempDir, makeWorkspace, ScriptedChatModel, writeText } from './helpers.js';
@@ -23,6 +24,7 @@ async function setupWithSession(
   options: {
     permissionMode?: 'ask' | 'auto' | 'full';
     approvalHandler?: Parameters<typeof createSessionAgent>[0]['approvalHandler'];
+    onDiagnostic?: (diagnostic: SessionAgentDiagnostic) => void;
     headless?: boolean;
     env?: NodeJS.ProcessEnv;
     permissionOptions?: Omit<
@@ -69,6 +71,7 @@ async function setupWithSession(
     eventSink: (event) => events.push(event),
     ...(options.headless !== undefined ? { headless: options.headless } : {}),
     ...(options.approvalHandler !== undefined ? { approvalHandler: options.approvalHandler } : {}),
+    ...(options.onDiagnostic !== undefined ? { onDiagnostic: options.onDiagnostic } : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),
   });
   return { storage, context, workspace: ws, model, events, sessionId: session.id, agent };
@@ -1158,6 +1161,47 @@ describe('session agent runtime', () => {
       const nextRequestText = (model.calls[2]?.messages ?? []).map((message) => message.content).join('\n');
       expect(nextRequestText).not.toContain('已写入');
       expect(nextRequestText).toContain('撤销后下一步');
+    } finally {
+      storage.close();
+    }
+  });
+
+  it('reports observable diagnostics when terminal persistence fails without masking the primary error', async () => {
+    const diagnostics: SessionAgentDiagnostic[] = [];
+    const setupResult = await setupWithSession(
+      'runtime-terminal-persist',
+      [{ content: 'done', usage: { inputTokens: 5, outputTokens: 1 } }],
+      { onDiagnostic: (diagnostic) => diagnostics.push(diagnostic) },
+    );
+    const { storage, sessionId, agent } = setupResult;
+    try {
+      vi.spyOn(storage.sessions, 'updateRun').mockImplementationOnce(async () => {
+        throw new Error('primary persistence failure');
+      });
+      const appendEvent = storage.sessions.appendEvent.bind(storage.sessions);
+      vi.spyOn(storage.sessions, 'appendEvent').mockImplementation(async (sid, input) => {
+        if (input.type === 'run.failed') {
+          throw new Error('event store down');
+        }
+        return appendEvent(sid, input);
+      });
+      const updateSession = storage.sessions.updateSession.bind(storage.sessions);
+      vi.spyOn(storage.sessions, 'updateSession').mockImplementation(async (sid, patch) => {
+        if (patch.status === 'error') {
+          throw new Error('session store down');
+        }
+        return updateSession(sid, patch);
+      });
+
+      await expect(agent.sendMessage({ text: 'hi' })).rejects.toThrow('primary persistence failure');
+      expect(diagnostics.map((item) => item.code)).toEqual([
+        'run_failed_event_persist_failed',
+        'session_status_persist_failed',
+      ]);
+      expect(diagnostics[0]).toMatchObject({ sessionId, message: 'event store down' });
+      expect(diagnostics[1]).toMatchObject({ sessionId, message: 'session store down' });
+      expect(storage.sessions.listRuns(sessionId)[0]?.status).toBe('failed');
+      expect(storage.sessions.listEvents(sessionId).some((event) => event.type === 'run.failed')).toBe(false);
     } finally {
       storage.close();
     }

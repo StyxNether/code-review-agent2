@@ -86,6 +86,19 @@ export interface SessionRunResult {
   error?: TaskError;
 }
 
+/** Observable secondary failure raised while persisting a terminal run state. */
+export type SessionAgentDiagnosticCode =
+  | 'run_failed_event_persist_failed'
+  | 'session_status_persist_failed';
+
+export interface SessionAgentDiagnostic {
+  code: SessionAgentDiagnosticCode;
+  sessionId: string;
+  runId: string;
+  message: string;
+  cause?: unknown;
+}
+
 export interface SessionAgentOptions {
   sessionId: string;
   storage: Storage;
@@ -113,6 +126,8 @@ export interface SessionAgentOptions {
   approvalHandler?: ApprovalHandler;
   headless?: boolean;
   eventSink?: (event: AgentEvent) => void;
+  /** Sink for non-fatal terminal persistence diagnostics (never masks the primary error). */
+  onDiagnostic?: (diagnostic: SessionAgentDiagnostic) => void;
   clock?: () => Date;
 }
 
@@ -1048,10 +1063,30 @@ export function createSessionAgent(options: SessionAgentOptions): SessionAgent {
         const runError = errorToRunError(caught);
         await sessions.updateRun(runId, { status: 'failed', finishedAt, usageSummary, error: runError });
         await sessions.updateTurn(turnId, { status: 'failed', finishedAt });
-        await appendDurable({ type: 'run.failed', data: { runId, error: runError } }, runId).catch(
-          () => undefined,
-        );
-        await sessions.updateSession(sessionId, { status: 'error' }).catch(() => undefined);
+        // Secondary persistence failures must stay observable (diagnostic sink)
+        // without replacing the primary runtime error that is rethrown below.
+        try {
+          await appendDurable({ type: 'run.failed', data: { runId, error: runError } }, runId);
+        } catch (persistError) {
+          options.onDiagnostic?.({
+            code: 'run_failed_event_persist_failed',
+            sessionId,
+            runId,
+            message: errorToRunError(persistError).message,
+            cause: persistError,
+          });
+        }
+        try {
+          await sessions.updateSession(sessionId, { status: 'error' });
+        } catch (persistError) {
+          options.onDiagnostic?.({
+            code: 'session_status_persist_failed',
+            sessionId,
+            runId,
+            message: errorToRunError(persistError).message,
+            cause: persistError,
+          });
+        }
         throw caught;
       } finally {
         active = undefined;

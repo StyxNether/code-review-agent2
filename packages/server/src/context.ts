@@ -299,6 +299,12 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
       },
       maxRounds: currentSettings.rounds.default,
       eventSink: publishAgentEvent,
+      onDiagnostic: (diagnostic) => {
+        logger.error(
+          `会话 ${diagnostic.sessionId} run ${diagnostic.runId} 终态持久化失败（${diagnostic.code}）：${diagnostic.message}`,
+          diagnostic.cause,
+        );
+      },
       clock: storage.database.clock,
     });
     const runtime: SessionRuntime = { agent, permission, workspace };
