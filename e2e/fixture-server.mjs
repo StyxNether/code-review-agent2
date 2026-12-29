@@ -162,12 +162,48 @@ const webDistDir = fileURLToPath(new URL('../packages/web/dist', import.meta.url
 const port = Number(process.env.CRA2_E2E_PORT ?? '43127');
 const token = process.env.CRA2_E2E_TOKEN ?? 'e2e-token-123';
 
+// Fake HTTP used only by provider model-directory lookups (GET /models);
+// no outbound network is ever attempted.
+async function fixtureFetch(input, init) {
+  const url =
+    typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  const headers = new Headers(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined),
+  );
+  if (url.includes('fail.test')) {
+    const authorization = headers.get('authorization') ?? '';
+    const key = authorization.replace(/^Bearer\s+/i, '');
+    return new Response(
+      JSON.stringify({ error: { message: `Incorrect API key provided: ${key}` } }),
+      { status: 401, headers: { 'content-type': 'application/json' } },
+    );
+  }
+  if (url.endsWith('/models')) {
+    return new Response(
+      JSON.stringify({
+        object: 'list',
+        data: [
+          { id: 'deepseek-flash', object: 'model' },
+          { id: 'deepseek-v4-pro', object: 'model' },
+          { id: 'deepseek-chat', object: 'model' },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }
+  return new Response(JSON.stringify({ error: { message: `unexpected fetch: ${url}` } }), {
+    status: 500,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
 const server = await startServer({
   appHome: home,
   env: { HOME: root, USERPROFILE: root },
   token,
   port,
   webDistDir,
+  fetch: fixtureFetch,
   llm: createFakeModel(),
   probe: async (resolved) => ({
     status: 'ok',

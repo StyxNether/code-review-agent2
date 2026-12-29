@@ -17,6 +17,8 @@ import type {
   OnboardingRequest,
   OnboardingResponse,
   ProbeResultDto,
+  ProviderModelsRequest,
+  ProviderModelsResponse,
   ReviewCreateRequest,
   ReviewCreateResponse,
   ReviewRecord,
@@ -125,6 +127,9 @@ export const api = {
   },
   testConfig(body: ConfigTestRequest): Promise<ProbeResultDto> {
     return request('/api/config/test', jsonInit('POST', body));
+  },
+  providerModels(body: ProviderModelsRequest): Promise<ProviderModelsResponse> {
+    return request('/api/config/provider-models', jsonInit('POST', body));
   },
   onboarding(body: OnboardingRequest): Promise<OnboardingResponse> {
     return request('/api/onboarding', jsonInit('POST', body));

@@ -12,11 +12,19 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   writeFileSync(path.join(workspace, 'buggy.py'), 'def divide(a, b):\n    return a / b\n');
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
+  const expectedResourceErrors: string[] = [];
   const dialogs: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(String(error)));
   page.on('console', (message) => {
     if (message.type() === 'error') {
-      consoleErrors.push(message.text());
+      const text = message.text();
+      // The provider-directory failure check intentionally triggers one 502;
+      // Chrome logs it as a resource error while the UI shows the envelope.
+      if (text === 'Failed to load resource: the server responded with a status of 502 (Bad Gateway)') {
+        expectedResourceErrors.push(text);
+      } else {
+        consoleErrors.push(text);
+      }
     }
   });
   page.on('dialog', (dialog) => {
@@ -243,6 +251,65 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
     context_window: 1_050_000,
     max_output_tokens: 128_000,
   });
+
+  // --- Provider model directory refresh (merge missing only, undo, string shorthand) ---
+  const deepseekCard = page.getByTestId('provider-card-DeepSeek');
+  await expect(deepseekCard).toContainText('模型清单与参数（2）');
+  await page.getByTestId('refresh-models-DeepSeek').click();
+  await expect(page.getByTestId('refresh-panel-DeepSeek')).toContainText('deepseek-chat');
+  await page.getByTestId('refresh-apply-DeepSeek').click();
+  await expect(deepseekCard).toContainText('模型清单与参数（3）');
+  await expect(page.getByTestId('refresh-panel-DeepSeek')).toContainText('已加入 1 个新模型');
+  await page.getByTestId('refresh-undo-DeepSeek').click();
+  await expect(deepseekCard).toContainText('模型清单与参数（2）');
+  await page.getByTestId('refresh-models-DeepSeek').click();
+  await expect(page.getByTestId('refresh-panel-DeepSeek')).toContainText('deepseek-chat');
+  await page.getByTestId('refresh-apply-DeepSeek').click();
+  await page.getByRole('button', { name: '保存模型配置' }).click();
+  await expect(page.getByText('模型配置已保存')).toBeVisible();
+  const modelsAfterRefresh = await page.evaluate(async () => {
+    const response = await fetch('/api/config');
+    const data = (await response.json()) as {
+      models: {
+        providers: Array<{
+          name: string;
+          models: Array<
+            | string
+            | {
+                name: string;
+                context_window?: number;
+                max_output_tokens?: number;
+                thinking?: { selected: string };
+              }
+          >;
+        }>;
+      };
+    };
+    return data.models.providers;
+  });
+  const refreshedDeepseek = modelsAfterRefresh.find((provider) => provider.name === 'DeepSeek');
+  expect(refreshedDeepseek?.models).toHaveLength(3);
+  // Existing entries keep their parameters; the new model is a string shorthand.
+  expect(refreshedDeepseek?.models[0]).toMatchObject({
+    name: 'deepseek-flash',
+    context_window: 1_048_576,
+    max_output_tokens: 393_216,
+  });
+  expect(refreshedDeepseek?.models[1]).toMatchObject({ name: 'deepseek-v4-pro' });
+  expect(refreshedDeepseek?.models[2]).toBe('deepseek-chat');
+
+  // Upstream failure surfaces a readable, key-masked error.
+  await page.getByLabel('新供应商名称').fill('FailProvider');
+  await page.getByLabel('新供应商 Base URL').fill('https://fail.test/v1');
+  await page.getByLabel('新供应商模型名称').fill('fail-model');
+  await page.getByRole('button', { name: '添加供应商' }).click();
+  await page.getByLabel('FailProvider API Key').fill('sk-e2e-fail-key-9999');
+  await page.getByRole('button', { name: '保存模型配置' }).click();
+  await expect(page.getByText('模型配置已保存')).toBeVisible();
+  await page.getByTestId('refresh-models-FailProvider').click();
+  await expect(page.locator('.alert.error')).toContainText('认证失败');
+  await expect(page.locator('.alert.error')).not.toContainText('sk-e2e-fail-key-9999');
+
   await page.getByTestId('settings-save').click();
   await expect(page.getByText('设置已保存')).toBeVisible();
   const config = await page.evaluate(async () => {
@@ -255,6 +322,7 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   expect(config.settings.permissionMode).toBe('auto');
   expect(config.settings.command.timeoutMs).toBe(30000);
   expect(JSON.stringify(config)).not.toContain('sk-e2e-test-key-123456');
+  expect(JSON.stringify(config)).not.toContain('sk-e2e-fail-key-9999');
 
   // --- Files & Help pages ---
   await page.getByRole('button', { name: '文件浏览', exact: true }).click();
@@ -270,6 +338,7 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
 
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
+  expect(expectedResourceErrors).toHaveLength(1);
 });
 
 test('denying an approval reports the reason back to the model without writing files', async ({

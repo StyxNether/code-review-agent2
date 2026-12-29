@@ -10,6 +10,8 @@ export interface ThinkingDraft {
 /** Flat, form-friendly representation of a configured model entry. */
 export interface ModelDraft {
   name: string;
+  /** True while the entry is stored as a string shorthand (inherits preset hints; no explicit params). */
+  shorthand: boolean;
   temperature: string;
   contextWindow: string;
   maxOutputTokens: string;
@@ -23,6 +25,7 @@ export function modelDraftFromEntry(entry: ModelEntry): ModelDraft {
   if (typeof entry === 'string') {
     return {
       name: entry,
+      shorthand: true,
       temperature: '',
       contextWindow: '',
       maxOutputTokens: '',
@@ -33,6 +36,7 @@ export function modelDraftFromEntry(entry: ModelEntry): ModelDraft {
   }
   return {
     name: entry.name,
+    shorthand: false,
     temperature: entry.temperature !== undefined ? String(entry.temperature) : '',
     contextWindow: entry.context_window !== undefined ? String(entry.context_window) : '',
     maxOutputTokens: entry.max_output_tokens !== undefined ? String(entry.max_output_tokens) : '',
@@ -46,10 +50,13 @@ export function modelDraftFromEntry(entry: ModelEntry): ModelDraft {
 }
 
 /** Converts a flat draft back into the protocol model entry shape. */
-export function modelEntryFromDraft(draft: ModelDraft): Exclude<ModelEntry, string> {
+export function modelEntryFromDraft(draft: ModelDraft): ModelEntry {
   const name = draft.name.trim();
   if (name === '') {
     throw new Error('模型名称不能为空');
+  }
+  if (draft.shorthand) {
+    return name;
   }
   const parseOptionalNumber = (
     raw: string,
@@ -108,6 +115,57 @@ export function modelEntryFromDraft(draft: ModelDraft): Exclude<ModelEntry, stri
   };
 }
 
+/**
+ * Materializes a string-shorthand draft into an explicit object draft when a
+ * parameter is edited. Preset hints inherited by the shorthand (thinking,
+ * temperature, context window, output cap, capability flags) are copied into
+ * the object so saving does not silently drop them.
+ */
+export function expandShorthandDraft(
+  draft: ModelDraft,
+  presetModel?: ProviderPresetModel,
+): ModelDraft {
+  if (!draft.shorthand) {
+    return { ...draft, thinking: draft.thinking !== null ? { ...draft.thinking } : null };
+  }
+  const temperature =
+    draft.temperature !== ''
+      ? draft.temperature
+      : presetModel?.temperature !== undefined
+        ? String(presetModel.temperature)
+        : '';
+  const contextWindow =
+    draft.contextWindow !== ''
+      ? draft.contextWindow
+      : presetModel?.context_window !== undefined
+        ? String(presetModel.context_window)
+        : '';
+  const maxOutputTokens =
+    draft.maxOutputTokens !== ''
+      ? draft.maxOutputTokens
+      : presetModel?.max_output_tokens !== undefined
+        ? String(presetModel.max_output_tokens)
+        : '';
+  return {
+    name: draft.name,
+    shorthand: false,
+    temperature,
+    contextWindow,
+    maxOutputTokens,
+    supportsTools: presetModel?.supports_tools ?? draft.supportsTools,
+    supportsVision: presetModel?.supports_vision ?? draft.supportsVision,
+    thinking:
+      draft.thinking !== null
+        ? { ...draft.thinking }
+        : presetModel?.thinking !== undefined
+          ? {
+              selected: presetModel.thinking.selected,
+              levelsText: presetModel.thinking.levels.join(', '),
+            }
+          : null,
+  };
+}
+
 /** Converts a preset model (with metadata hints) into a stored model entry. */
 export function modelEntryFromPresetModel(model: ProviderPresetModel): Exclude<ModelEntry, string> {
   return {
@@ -156,6 +214,50 @@ export function parseLevelsInput(raw: string): string[] {
     .split(/[,\n，]+/)
     .map((level) => level.trim())
     .filter((level) => level !== '');
+}
+
+export interface ProviderModelsMergeResult {
+  models: ModelDraft[];
+  added: string[];
+}
+
+/**
+ * Merges provider-fetched model ids into existing drafts without deleting or
+ * rewriting local entries: existing models keep their order and parameters,
+ * missing ids are appended as string-shorthand entries (no preset params are
+ * copied or overwritten). The input array is not mutated.
+ */
+export function mergeProviderModels(
+  existing: readonly ModelDraft[],
+  fetched: readonly string[],
+): ProviderModelsMergeResult {
+  const seen = new Set(
+    existing.map((model) => model.name.trim()).filter((name) => name !== ''),
+  );
+  const models: ModelDraft[] = existing.map((model) => ({
+    ...model,
+    thinking: model.thinking !== null ? { ...model.thinking } : null,
+  }));
+  const added: string[] = [];
+  for (const raw of fetched) {
+    const name = raw.trim();
+    if (name === '' || seen.has(name)) {
+      continue;
+    }
+    seen.add(name);
+    added.push(name);
+    models.push(modelDraftFromEntry(name));
+  }
+  return { models, added };
+}
+
+/** Removes drafts by trimmed model name (used to undo a provider refresh merge). */
+export function removeModelDraftsByName(
+  existing: readonly ModelDraft[],
+  names: readonly string[],
+): ModelDraft[] {
+  const remove = new Set(names.map((name) => name.trim()));
+  return existing.filter((model) => !remove.has(model.name.trim()));
 }
 
 /** Exact token count with locale grouping, used for titles/tooltips. */

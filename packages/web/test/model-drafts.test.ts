@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { ProviderPreset } from '@cra2/protocol';
 import {
+  expandShorthandDraft,
   formatTokenCount,
+  mergeProviderModels,
   modelDraftFromEntry,
   modelEntryFromDraft,
   modelEntryFromPresetModel,
   parseLevelsInput,
   presetModelDrafts,
   presetModelsToEntries,
+  removeModelDraftsByName,
 } from '../src/model-drafts';
 
 const preset: ProviderPreset = {
@@ -53,9 +56,10 @@ describe('model drafts', () => {
     });
   });
 
-  it('round-trips drafts and string entries', () => {
+  it('round-trips drafts and string shorthand entries', () => {
     expect(modelDraftFromEntry('plain-model')).toEqual({
       name: 'plain-model',
+      shorthand: true,
       temperature: '',
       contextWindow: '',
       maxOutputTokens: '',
@@ -63,6 +67,7 @@ describe('model drafts', () => {
       supportsVision: false,
       thinking: null,
     });
+    expect(modelEntryFromDraft(modelDraftFromEntry('plain-model'))).toBe('plain-model');
     const draft = modelDraftFromEntry({
       name: 'm',
       temperature: 0.3,
@@ -72,6 +77,7 @@ describe('model drafts', () => {
       supports_vision: true,
       thinking: { selected: 'off', levels: ['off', 'low'] },
     });
+    expect(draft.shorthand).toBe(false);
     expect(modelEntryFromDraft(draft)).toEqual({
       name: 'm',
       temperature: 0.3,
@@ -94,20 +100,24 @@ describe('model drafts', () => {
       ...draft,
       thinking: { selected: 'off', levelsText: 'off, high, ' },
     };
-    expect(modelEntryFromDraft(typingDraft).thinking).toEqual({
+    const typingEntry = modelEntryFromDraft(typingDraft);
+    expect(typeof typingEntry).toBe('object');
+    expect(typeof typingEntry === 'object' ? typingEntry.thinking : undefined).toEqual({
       selected: 'off',
       levels: ['off', 'high'],
     });
-    expect(
-      modelEntryFromDraft({
-        ...draft,
-        thinking: { selected: 'off', levelsText: 'off, high, max' },
-      }).thinking,
-    ).toEqual({ selected: 'off', levels: ['off', 'high', 'max'] });
+    const extendedEntry = modelEntryFromDraft({
+      ...draft,
+      thinking: { selected: 'off', levelsText: 'off, high, max' },
+    });
+    expect(typeof extendedEntry === 'object' ? extendedEntry.thinking : undefined).toEqual({
+      selected: 'off',
+      levels: ['off', 'high', 'max'],
+    });
   });
 
   it('validates model parameters with readable errors', () => {
-    const base = modelDraftFromEntry('m');
+    const base = { ...modelDraftFromEntry('m'), shorthand: false };
     expect(() => modelEntryFromDraft({ ...base, name: '  ' })).toThrowError('模型名称不能为空');
     expect(() => modelEntryFromDraft({ ...base, temperature: '3' })).toThrowError('temperature');
     expect(() => modelEntryFromDraft({ ...base, temperature: 'abc' })).toThrowError('temperature');
@@ -122,6 +132,98 @@ describe('model drafts', () => {
     expect(() =>
       modelEntryFromDraft({ ...base, thinking: { selected: 'off', levelsText: 'off, off' } }),
     ).toThrowError('不能重复');
+  });
+
+  it('merges provider model ids without deleting or rewriting existing drafts', () => {
+    const existing = [
+      modelDraftFromEntry({
+        name: 'deepseek-flash',
+        context_window: 1_048_576,
+        max_output_tokens: 393_216,
+        thinking: { selected: 'off', levels: ['off', 'high'] },
+      }),
+      modelDraftFromEntry('local-only'),
+    ];
+    const before = JSON.stringify(existing);
+    const result = mergeProviderModels(existing, [
+      'deepseek-flash',
+      'deepseek-chat',
+      'deepseek-chat',
+      ' deepseek-reasoner ',
+      'local-only',
+      '',
+      '   ',
+    ]);
+    expect(result.added).toEqual(['deepseek-chat', 'deepseek-reasoner']);
+    expect(result.models).toHaveLength(4);
+    expect(result.models[0]).toEqual(existing[0]);
+    expect(result.models[1]).toEqual(existing[1]);
+    const addedDraft = result.models[2]!;
+    expect(addedDraft).toEqual(modelDraftFromEntry('deepseek-chat'));
+    expect(addedDraft.shorthand).toBe(true);
+    expect(addedDraft.temperature).toBe('');
+    expect(addedDraft.contextWindow).toBe('');
+    expect(addedDraft.thinking).toBeNull();
+    expect(modelEntryFromDraft(addedDraft)).toBe('deepseek-chat');
+    expect(modelEntryFromDraft(result.models[3]!)).toBe('deepseek-reasoner');
+    expect(JSON.stringify(existing)).toBe(before);
+    expect(existing).toHaveLength(2);
+
+    const unchanged = mergeProviderModels(existing, ['deepseek-flash', 'local-only']);
+    expect(unchanged.added).toEqual([]);
+    expect(unchanged.models).toEqual(existing);
+  });
+
+  it('removes only the named drafts when undoing a merge', () => {
+    const existing = [
+      modelDraftFromEntry('keep-me'),
+      modelDraftFromEntry('added-one'),
+      modelDraftFromEntry('added-two'),
+    ];
+    const remaining = removeModelDraftsByName(existing, ['added-one', ' keep-me ']);
+    expect(remaining.map((model) => model.name)).toEqual(['added-two']);
+  });
+
+  it('materializes inherited preset hints when editing a shorthand entry', () => {
+    const shorthand = modelDraftFromEntry('demo-chat');
+    expect(shorthand.shorthand).toBe(true);
+    const expanded = expandShorthandDraft(shorthand, preset.models[0]);
+    expect(expanded).toEqual({
+      name: 'demo-chat',
+      shorthand: false,
+      temperature: '',
+      contextWindow: '1000000',
+      maxOutputTokens: '65536',
+      supportsTools: true,
+      supportsVision: true,
+      thinking: { selected: 'high', levelsText: 'off, high' },
+    });
+    // Editing one param afterwards must keep the other inherited preset hints.
+    expect(modelEntryFromDraft({ ...expanded, supportsVision: false })).toEqual({
+      name: 'demo-chat',
+      context_window: 1_000_000,
+      max_output_tokens: 65_536,
+      supports_tools: true,
+      supports_vision: false,
+      thinking: { selected: 'high', levels: ['off', 'high'] },
+    });
+
+    // Without a matching preset, no metadata is invented.
+    expect(expandShorthandDraft(modelDraftFromEntry('custom-model'))).toEqual({
+      name: 'custom-model',
+      shorthand: false,
+      temperature: '',
+      contextWindow: '',
+      maxOutputTokens: '',
+      supportsTools: true,
+      supportsVision: false,
+      thinking: null,
+    });
+    // Already-explicit drafts are copied as-is.
+    const explicit = modelDraftFromEntry({ name: 'm', context_window: 128000 });
+    const copied = expandShorthandDraft(explicit, preset.models[0]);
+    expect(copied).toEqual(explicit);
+    expect(copied).not.toBe(explicit);
   });
 
   it('converts preset entries directly and formats token counts', () => {

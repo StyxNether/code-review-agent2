@@ -2208,6 +2208,31 @@ kbd {
   gap: 2px;
 }
 
+.models-editor-head > .models-editor-actions {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.provider-refresh-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.provider-refresh-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .model-card {
   background: var(--panel);
   border: 1px solid var(--border);

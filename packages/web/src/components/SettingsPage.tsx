@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   ConfigSnapshot,
   ConfigWriteRequest,
@@ -10,12 +10,15 @@ import type {
 } from '@cra2/protocol';
 import { ApiClientError, api } from '../api';
 import {
+  expandShorthandDraft,
   formatExactTokens,
   formatTokenCount,
+  mergeProviderModels,
   modelDraftFromEntry,
   modelEntryFromDraft,
   parseLevelsInput,
   presetModelDrafts,
+  removeModelDraftsByName,
   type ModelDraft,
 } from '../model-drafts';
 import { diffSettings, isSettingsPatchEmpty } from '../settings-patch';
@@ -26,6 +29,14 @@ interface ProviderDraft {
   models: ModelDraft[];
   apiKey: string;
   clearKey: boolean;
+}
+
+/** Pending or applied result of querying the saved provider's `/models`. */
+interface ModelRefreshState {
+  fetchedCount: number;
+  missing: string[];
+  applied: boolean;
+  added: string[];
 }
 
 function errorText(error: unknown): string {
@@ -91,6 +102,30 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
   const [newProviderName, setNewProviderName] = useState('');
   const [newProviderBaseUrl, setNewProviderBaseUrl] = useState('');
   const [newProviderModel, setNewProviderModel] = useState('new-model');
+  const [refreshingProvider, setRefreshingProvider] = useState<string | null>(null);
+  const [modelRefresh, setModelRefresh] = useState<Record<string, ModelRefreshState>>({});
+  const providersRef = useRef<ProviderDraft[]>(providers);
+  providersRef.current = providers;
+  const refreshSeqRef = useRef(0);
+
+  function setRefreshState(providerName: string, state: ModelRefreshState | null): void {
+    setModelRefresh((prev) => {
+      const next = { ...prev };
+      if (state === null) {
+        delete next[providerName];
+      } else {
+        next[providerName] = state;
+      }
+      return next;
+    });
+  }
+
+  /** Drops pending refresh panels and invalidates any in-flight directory request. */
+  function invalidateModelRefresh(): void {
+    refreshSeqRef.current += 1;
+    setModelRefresh({});
+    setRefreshingProvider(null);
+  }
 
   /** Resets both sections (initial load / legacy import). */
   function syncAll(next: ConfigSnapshot): void {
@@ -99,6 +134,7 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
     setInitialSettings(next.settings);
     setDefaultModel(next.models?.default ?? '');
     setProviders(draftFromSnapshot(next));
+    invalidateModelRefresh();
   }
 
   /** Refreshes persisted settings without discarding unsaved model drafts. */
@@ -113,6 +149,7 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
     setSnapshot(next);
     setDefaultModel(next.models?.default ?? '');
     setProviders(draftFromSnapshot(next));
+    invalidateModelRefresh();
   }
 
   useEffect(() => {
@@ -155,6 +192,7 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
       ) {
         return;
       }
+      invalidateModelRefresh();
       const nextProviders = providers.map((provider, index) =>
         index === existingIndex ? { ...provider, baseUrl: preset.base_url, models } : provider,
       );
@@ -163,6 +201,7 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
       setNotice(`已用预设更新供应商「${preset.name}」的 Base URL 与模型清单`);
       return;
     }
+    invalidateModelRefresh();
     const nextProviders: ProviderDraft[] = [
       ...providers,
       {
@@ -363,21 +402,145 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
   }
 
   function updateModel(providerIndex: number, modelIndex: number, patch: Partial<ModelDraft>): void {
+    const provider = providers[providerIndex];
+    const presetModel =
+      provider === undefined
+        ? undefined
+        : presets
+            .find((item) => item.name === provider.name)
+            ?.models.find((item) => item.name === provider.models[modelIndex]?.name.trim());
+    // Editing any parameter turns a string-shorthand entry into an explicit
+    // object, carrying over the preset hints it inherited while shorthand.
+    const editsParameters = Object.keys(patch).some((key) => key !== 'name');
     commitProviders(
-      providers.map((provider, index) =>
+      providers.map((item, index) =>
         index === providerIndex
           ? {
-              ...provider,
-              models: provider.models.map((model, innerIndex) =>
-                innerIndex === modelIndex ? { ...model, ...patch } : model,
-              ),
+              ...item,
+              models: item.models.map((model, innerIndex) => {
+                if (innerIndex !== modelIndex) {
+                  return model;
+                }
+                if (!editsParameters) {
+                  return { ...model, ...patch };
+                }
+                const base = model.shorthand
+                  ? expandShorthandDraft(model, presetModel)
+                  : model;
+                return { ...base, ...patch, shorthand: false };
+              }),
             }
-          : provider,
+          : item,
       ),
     );
   }
 
+  async function refreshProviderModels(provider: ProviderDraft): Promise<void> {
+    setError(null);
+    setNotice(null);
+    const requestId = refreshSeqRef.current + 1;
+    refreshSeqRef.current = requestId;
+    setRefreshingProvider(provider.name);
+    try {
+      const result = await api.providerModels({ provider: provider.name });
+      if (requestId !== refreshSeqRef.current) {
+        return;
+      }
+      if (result.models.length === 0) {
+        setRefreshState(provider.name, null);
+        setNotice(`供应商「${provider.name}」返回的模型列表为空`);
+        return;
+      }
+      const current = providersRef.current.find((item) => item.name === provider.name);
+      if (current === undefined) {
+        return;
+      }
+      const merged = mergeProviderModels(current.models, result.models);
+      if (merged.added.length === 0) {
+        setRefreshState(provider.name, null);
+        setNotice(
+          `供应商「${provider.name}」返回 ${String(result.models.length)} 个模型，没有缺失模型（不会删除本地模型或覆写参数）`,
+        );
+        return;
+      }
+      setRefreshState(provider.name, {
+        fetchedCount: result.models.length,
+        missing: merged.added,
+        applied: false,
+        added: [],
+      });
+      setNotice(
+        `供应商「${provider.name}」返回 ${String(result.models.length)} 个模型，发现 ${String(merged.added.length)} 个新模型`,
+      );
+    } catch (err) {
+      if (requestId === refreshSeqRef.current) {
+        setError(`刷新供应商「${provider.name}」模型失败：${errorText(err)}`);
+      }
+    } finally {
+      if (requestId === refreshSeqRef.current) {
+        setRefreshingProvider(null);
+      }
+    }
+  }
+
+  function applyModelRefresh(providerName: string): void {
+    const state = modelRefresh[providerName];
+    if (state === undefined || state.applied) {
+      return;
+    }
+    const target = providers.find((item) => item.name === providerName);
+    if (target === undefined) {
+      return;
+    }
+    setError(null);
+    const merged = mergeProviderModels(target.models, state.missing);
+    if (merged.added.length === 0) {
+      setRefreshState(providerName, null);
+      setNotice('没有可加入的新模型');
+      return;
+    }
+    commitProviders(
+      providers.map((item) =>
+        item.name === providerName ? { ...item, models: merged.models } : item,
+      ),
+    );
+    setRefreshState(providerName, {
+      fetchedCount: state.fetchedCount,
+      missing: [],
+      applied: true,
+      added: merged.added,
+    });
+    setNotice(
+      `已加入 ${String(merged.added.length)} 个新模型到草稿（字符串简写，尚未保存；原有模型与参数保持不变）`,
+    );
+  }
+
+  function undoModelRefresh(providerName: string): void {
+    const state = modelRefresh[providerName];
+    if (state === undefined || !state.applied) {
+      return;
+    }
+    const target = providers.find((item) => item.name === providerName);
+    if (target === undefined) {
+      return;
+    }
+    setError(null);
+    const nextModels = removeModelDraftsByName(target.models, state.added);
+    if (nextModels.length === 0) {
+      setError(`撤销失败：供应商「${providerName}」至少需要保留一个模型`);
+      return;
+    }
+    commitProviders(
+      providers.map((item) =>
+        item.name === providerName ? { ...item, models: nextModels } : item,
+      ),
+    );
+    setRefreshState(providerName, null);
+    setNotice(`已撤销加入的 ${String(state.added.length)} 个模型`);
+  }
+
   function addModel(providerIndex: number): void {
+    invalidateModelRefresh();
     commitProviders(
       providers.map((provider, index) =>
         index === providerIndex
@@ -393,6 +556,7 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
   function removeModel(providerIndex: number, modelIndex: number): void {
     const target = providers[providerIndex];
     if (target === undefined || target.models.length <= 1) return;
+    invalidateModelRefresh();
     commitProviders(
       providers.map((provider, index) =>
         index === providerIndex
@@ -688,6 +852,8 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
         {providers.map((provider, index) => {
           const viewed = snapshot.models?.providers.find((item) => item.name === provider.name);
           const preset = presets.find((item) => item.name === provider.name);
+          const refresh = modelRefresh[provider.name];
+          const canRefresh = viewed !== undefined;
           return (
             <div className="provider-card" key={provider.name} data-testid={`provider-card-${provider.name}`}>
               <div className="provider-card-head">
@@ -761,10 +927,92 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
                       留空表示使用默认策略；上下文窗口用于会话默认上下文预算，最大输出为参考值，均可直接修改
                     </span>
                   </div>
-                  <button type="button" className="btn small" onClick={() => addModel(index)}>
-                    添加模型
-                  </button>
+                  <div className="models-editor-actions">
+                    <button
+                      type="button"
+                      className="btn small"
+                      data-testid={`refresh-models-${provider.name}`}
+                      disabled={busy || !canRefresh || refreshingProvider !== null}
+                      title={
+                        canRefresh
+                          ? '使用已保存的 Base URL 与 API Key 调用供应商 /models，只把缺失模型（字符串简写）合并进草稿，不删除本地模型或覆写参数'
+                          : '请先保存模型配置，再使用已保存的 Base URL 与 API Key 查询供应商模型目录'
+                      }
+                      onClick={() => void refreshProviderModels(provider)}
+                    >
+                      {refreshingProvider === provider.name ? '查询中…' : '从供应商刷新模型'}
+                    </button>
+                    <button type="button" className="btn small" onClick={() => addModel(index)}>
+                      添加模型
+                    </button>
+                  </div>
                 </div>
+                {!canRefresh && (
+                  <p className="inline-hint">
+                    新供应商尚未保存：先点击“保存模型配置”，再使用已保存的 Base URL 与 API Key 刷新模型目录。
+                  </p>
+                )}
+                {refresh !== undefined && (
+                  <div
+                    className="provider-refresh-panel"
+                    data-testid={`refresh-panel-${provider.name}`}
+                  >
+                    {refresh.applied ? (
+                      <>
+                        <span className="small-text">
+                          已加入 {refresh.added.length} 个新模型到草稿（字符串简写，尚未保存；原有模型与参数保持不变）
+                        </span>
+                        <div className="provider-refresh-actions">
+                          <button
+                            type="button"
+                            className="btn small"
+                            data-testid={`refresh-undo-${provider.name}`}
+                            disabled={busy || refreshingProvider !== null}
+                            onClick={() => undoModelRefresh(provider.name)}
+                          >
+                            撤销
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <span className="small-text">
+                          供应商返回 {refresh.fetchedCount} 个模型，其中 {refresh.missing.length}{' '}
+                          个尚未加入（仅加入缺失模型，不删除本地模型、不覆写已有参数）：
+                        </span>
+                        <div className="preset-models">
+                          {refresh.missing.slice(0, 20).map((name) => (
+                            <span className="chip mono" key={name}>
+                              {name}
+                            </span>
+                          ))}
+                          {refresh.missing.length > 20 && (
+                            <span className="chip chip-muted">+{refresh.missing.length - 20}</span>
+                          )}
+                        </div>
+                        <div className="provider-refresh-actions">
+                          <button
+                            type="button"
+                            className="btn small primary"
+                            data-testid={`refresh-apply-${provider.name}`}
+                            disabled={busy || refreshingProvider !== null}
+                            onClick={() => applyModelRefresh(provider.name)}
+                          >
+                            一键加入
+                          </button>
+                          <button
+                            type="button"
+                            className="btn small"
+                            disabled={busy || refreshingProvider !== null}
+                            onClick={() => setRefreshState(provider.name, null)}
+                          >
+                            关闭
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
                 {provider.models.map((model, modelIndex) => {
                   const presetModel = preset?.models.find((item) => item.name === model.name.trim());
                   const levels =
@@ -800,6 +1048,14 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
                         </label>
                         {(contextValid || outputValid || model.supportsTools || model.supportsVision) && (
                           <div className="model-meta-chips">
+                            {model.shorthand && (
+                              <span
+                                className="chip chip-muted"
+                                title="名称简写：保存为字符串条目并继承同名预设/环境提示，不写入显式参数"
+                              >
+                                简写
+                              </span>
+                            )}
                             {contextValid && contextValue !== undefined && (
                               <span
                                 className="chip"
