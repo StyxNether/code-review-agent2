@@ -104,6 +104,7 @@ protocol  ←  core  ←  server  ←  cli
 
 - **vendoring 单元 = `packages/protocol` + `packages/core`**（不是 core 单独）：H1 是两者的真源；H2 以源码 vendoring 方式同时引入两者，`VENDOR.json` 同时记录两个包（base commit 与本地补丁说明）。
 - **存储归属**：`core` 拥有存储端口（Storage/repository 接口）与 SQLite/Drizzle 实现（打开/WAL/迁移/事务/单写者），通过注入的 `dataDir`/`appHome` 定位数据目录；`core` 内部除配置模块外**不得直接读数据目录或进程环境全局**；配置模块也只使用调用方注入的 `appHome`/`env` 解析路径与 `CRA2_*` 配置，不读 `process.env` 全局。`server` 只组合 Hono/HTTP/SSE/静态托管/认证并调用 core 服务，不直接持有 SQL/业务存储/迁移。
+- **读模型与组合根**：`core` 提供读模型 `createCoreReadModel`（聚合会话详情/事件/运行状态/审批/审查/用量/文件变更预览；`workspaceFactory` 必填以对凭证路径 diff 脱敏 fail-closed）、工作区服务 `createWorkspaceService` 以及 H1 组合根 helper（`packages/core/src/runtime/composition.ts`：`createRuntimeContextManager`、`createRuntimeLlmSummarizer`、`createRuntimeSessionService`、`createRuntimeReviewRunner`、`createRuntimeSessionAgent`、`createRuntimeAgentCache`、`resolveTimeoutSources`）；权限模式切换经 `SessionService.switchPermissionMode` 在单事务内更新会话并追加 `permission.mode_changed` 审计事件。`server/src/routes/*`、`server/src/views.ts`、`server/src/http.ts` 仅做 HTTP 编排、DTO 映射与错误映射，不直读 `ctx.storage` 存储端口（由 `packages/server/test/layering.test.ts` 锁定）；`server/src/context.ts` 与 `cli/src/commands/review.ts`、`cli/src/commands/sessions.ts` 复用同一组组合根 helper。`server/src/context.ts` 作为组合根仅保留装配级 `storage` 访问（向 core helper 注入 storage/clock 与记忆服务事件桥接写入）；其余收口项记入 `docs/PROGRESS.md` Backlog。
 - LangChain / LangGraph 类型不得越出 `packages/core`；`server/web/cli` 只见 `protocol` 中的自有 DTO 与 `core` 暴露的纯接口。
 - `core` 不依赖 `server`、`web`、`cli`，不直接读 HTTP 栈；`core` 的 I/O 依赖（文件系统、SQLite、时钟、LLM 客户端）可注入，便于测试。
 - 不得在 core 内放置 H1 专属的 UI/服务端配置；H1 会话行为由 `SessionAgent` 包装通用 `TaskRuntime` 实现（见 §19.1），H2 可直接复用通用运行时与工具。
@@ -591,11 +592,12 @@ interface MemoryEntry {
 - 校验 `Origin`/`Host`（仅允许本机来源）；CSP 严格（`default-src 'self'`、禁止 inline script/外链，开发模式例外）；模型生成的 Markdown 经 `remark` + `rehype-sanitize` 渲染，禁止 raw HTML/危险链接；前端不使用 `dangerouslySetInnerHTML`；代码块语法高亮使用本地打包的 `highlight.js`/`lowlight`（按需注册常用语言、输出 React 元素 token、React 文本转义），不引入 CDN、外链脚本或内联脚本/样式，语言标识仅接受安全字符集 token（高亮语法仅按已注册语言白名单解析，未知语言回退纯文本）。
 - 路径操作永远经 Workspace 解析；不接受前端传入的任意绝对路径绕过授权（workspace 选择是显式高权限操作，由本地启动/用户操作触发）。
 - 不记录/回显 API key；日志脱敏；错误信息掩码 `sk-*`。凭证文件经审批读取后，内容可暂留进程内存供模型推理，但持久化事件/数据库/审批预览/diff/artifacts 必须对凭证值掩码脱敏。
+- **分层边界**：`server` 路由、视图与 HTTP helper 只做 HTTP 编排、参数校验、DTO 映射与错误映射，数据查询/写入统一经 `@cra2/core` 服务完成（`createCoreReadModel`、`SessionService`、`WorkspaceService`、`MemoryService`、`ReviewRunner` 等），不直接读取 `storage` 存储端口，也不直接持有 SQL/迁移（见 §3.1，由 `packages/server/test/layering.test.ts` 回归锁定）。
 
 ### 12.2 主要 REST 端点与契约（实现以 `packages/protocol` schema 为准）
 
 - **错误响应统一 envelope**：`{ "error": { "code": "STRING_CODE", "message": "可读信息", "details"?: { ... } } }`。状态码：400 请求格式、401/403 认证、404 不存在、409 状态冲突（活动 run、审批已处理等）、413 负载过大（如工具完整输出 artifact 超过上限）、422 校验失败、500 内部错误；错误文本掩码 `sk-*` 等密钥，不回显凭证值。
-- 所有 `/api/*`（除 health/auth）需 cookie 或 Bearer；请求体与响应体均由 protocol 共享 schema 校验；server 仅做 HTTP 编排并调用 core 服务。
+- 所有 `/api/*`（除 health/auth）需 cookie 或 Bearer；请求体与响应体均由 protocol 共享 schema 校验；server 仅做 HTTP 编排并调用 core 服务（经 core 读模型/服务访问数据，不直读 storage）。
 
 | 方法/路径 | 说明 |
 |-----------|------|
