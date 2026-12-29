@@ -10,6 +10,10 @@ import {
 import type { EnvInput } from '../command/env.js';
 import { createModel as createLlmModel, type ChatModelPort } from '../llm/model.js';
 import { probe, type ProbeResult } from '../llm/probe.js';
+import {
+  listProviderModels as fetchProviderModels,
+  type ListProviderModelsOptions,
+} from '../llm/provider-models.js';
 import { createMemoryService, type MemoryService, type MemoryServiceOptions } from '../memory/service.js';
 import { createMemoryStore } from '../memory/store.js';
 import type { MemoryStore } from '../memory/types.js';
@@ -78,6 +82,10 @@ export interface CoreRuntime {
   llm: {
     createModel(resolved: ResolvedModel): ChatModelPort;
     probe(resolved: ResolvedModel): Promise<ProbeResult>;
+    listProviderModels(
+      resolved: ResolvedModel,
+      options?: Omit<ListProviderModelsOptions, 'fetch'>,
+    ): Promise<string[]>;
   };
   tools: {
     registry: ToolRegistry;
@@ -172,6 +180,12 @@ export async function createCore(options: CoreOptions): Promise<CoreRuntime> {
       },
       probe(resolved) {
         return probe(resolved, {
+          ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+        });
+      },
+      listProviderModels(resolved, listOptions = {}) {
+        return fetchProviderModels(resolved, {
+          ...listOptions,
           ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
         });
       },

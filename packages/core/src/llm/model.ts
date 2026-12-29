@@ -2,6 +2,7 @@ import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage }
 import { ChatOpenAI } from '@langchain/openai';
 import type { CallUsage } from '@cra2/protocol';
 import type { ResolvedModel } from '../config/service.js';
+import { validateBaseUrl } from './base-url.js';
 import { LLMError, translateLLMError } from './errors.js';
 import { resolveThinkingParams, ThinkingLevelError } from './thinking.js';
 import { parseMessageUsage } from './usage.js';
@@ -256,31 +257,6 @@ function toModelResponse(message: unknown): ChatModelResponse {
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
     ...(usage !== undefined ? { usage } : {}),
   };
-}
-
-function validateBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim();
-  if (trimmed === '') {
-    throw new LLMError({
-      code: 'config',
-      retryable: false,
-      message: '未配置 base_url：请在供应商配置中补充有效的 http(s) 接入点。',
-    });
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error('unsupported protocol');
-    }
-  } catch (error) {
-    throw new LLMError({
-      code: 'config',
-      retryable: false,
-      message: `base_url 不是有效的 http(s) 地址：${trimmed}`,
-      cause: error,
-    });
-  }
-  return trimmed;
 }
 
 function buildChatClient(resolved: ResolvedModel, options: LlmClientOptions): ChatOpenAI {

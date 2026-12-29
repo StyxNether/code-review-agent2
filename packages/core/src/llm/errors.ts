@@ -11,6 +11,7 @@ export type LLMErrorCode =
   | 'invalid_request'
   | 'not_found'
   | 'config'
+  | 'invalid_response'
   | 'stream_interrupted'
   | 'unknown';
 

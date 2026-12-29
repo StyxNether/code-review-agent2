@@ -24,6 +24,7 @@ describe('CoreRuntimePort v1 contract (Design §19.1)', () => {
     try {
       expect(core.config.paths.appHome).toBe(appHome);
       expect(typeof core.createTaskRuntime).toBe('function');
+      expect(typeof core.llm.listProviderModels).toBe('function');
       expect(core.storage.current).toBeDefined();
       expect(core.context.buildRequest).toBeTypeOf('function');
     } finally {
