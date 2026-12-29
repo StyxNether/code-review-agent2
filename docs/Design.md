@@ -594,7 +594,7 @@ interface MemoryEntry {
 
 ### 12.2 主要 REST 端点与契约（实现以 `packages/protocol` schema 为准）
 
-- **错误响应统一 envelope**：`{ "error": { "code": "STRING_CODE", "message": "可读信息", "details"?: { ... } } }`。状态码：400 请求格式、401/403 认证、404 不存在、409 状态冲突（活动 run、审批已处理等）、422 校验失败、500 内部错误；错误文本掩码 `sk-*` 等密钥，不回显凭证值。
+- **错误响应统一 envelope**：`{ "error": { "code": "STRING_CODE", "message": "可读信息", "details"?: { ... } } }`。状态码：400 请求格式、401/403 认证、404 不存在、409 状态冲突（活动 run、审批已处理等）、413 负载过大（如工具完整输出 artifact 超过上限）、422 校验失败、500 内部错误；错误文本掩码 `sk-*` 等密钥，不回显凭证值。
 - 所有 `/api/*`（除 health/auth）需 cookie 或 Bearer；请求体与响应体均由 protocol 共享 schema 校验；server 仅做 HTTP 编排并调用 core 服务。
 
 | 方法/路径 | 说明 |
@@ -615,6 +615,7 @@ interface MemoryEntry {
 | `GET /api/sessions/:id/stream` | SSE：durable 事件按 `after`/`Last-Event-ID` 重放；ephemeral 事件仅实时 |
 | `GET /api/sessions/:id/events?after=` | 拉取 durable 事件（轮询/恢复） |
 | `GET /api/sessions/:id/export?format=md\|json` | 导出会话（Markdown/JSON） |
+| `GET /api/sessions/:id/artifacts/:toolCallId` | 读取截断工具输出的完整 artifact（`<dataDir>/artifacts/<sessionId>/<toolCallId>.txt`）：`sessionId`/`toolCallId` 严格白名单 `[A-Za-z0-9_-]{1,120}`（拒绝空值/超长/路径分隔符/点段），词法与 realpath 双重目录包含校验（拒绝符号链接/联接点、大小写变体与目录目标），上限 2 MiB，仅 UTF-8 文本（拒绝二进制/PDF/图片/无效编码）；返回 `{sessionId, toolCallId, content, byteLength}`（`content` 为 artifact 原文，不含路径元数据）；不存在 404、超限 413、非文本 422。仅与落盘文件名原样一致的标识可读（常见 `call_*`/`toolu_*` 满足）；含 `.`、首尾 `_` 或超长的异常 `toolCallId` 不提供预览/下载（Web 卡片显示不可用提示） |
 | `GET /api/approvals?status=pending` | 审批列表 |
 | `POST /api/approvals/:id/decision` | body `{allow, scope:'once'\|'session_pattern', reason?}`；已处理（非 pending）返回 409 |
 | `GET /api/workspaces/:id/files/tree`、`GET /api/files/content` | 文件浏览（只读） |
@@ -700,7 +701,7 @@ interface EphemeralEvent<T = unknown> {
 
 - 布局：左侧（工作区切换、会话列表/搜索、新建会话、审查入口、设置、帮助）；主区（对话/审查/文件视图）；右侧面板（计划 TODO、工具时间线、变更文件/diff、用量与缓存命中、上下文 epoch/压缩信息；v1 固定展开，无可折叠控制）。
 - **首次启动引导（onboarding）**：无配置时 `GET /api/bootstrap` 返回 `needsOnboarding`，Web 自动进入向导：选择预设供应商（预览该预设的 Base URL、经典模型与参数/API Key 获取链接）→ 输入 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型（展示上下文窗口/最大输出/工具/图像/思考挡位等参数摘要）→ 可选连通测试 → 完成并进入会话。
-- 对话：流式 Markdown（安全渲染、代码块带语言类名、行号与本地打包语法高亮：常用语言 token 以 React 元素节点渲染、多行 token 保持行对齐、未知/未注册语言回退纯文本、明/暗主题变量配色；内联代码若为工作区相对路径形态（`path` / `path:line` / `path:line-line`，行号 1-based；需含 `/` 或常见源码/配置扩展名，裸标识如 `console.log`、`Math.max`、`process.env` 不建链；链接文本内的内联代码保持纯 `<code>`，不嵌套交互元素）则渲染为可点击按钮（按钮语义、键盘可达、`data-file-path`/`data-line`/`data-end-line` 与含目标行范围的 `aria-label`），点击切换到文件页并按当前会话工作区加载该文件、滚动并高亮目标行或行范围；绝对路径、盘符路径、`..` 越界、URL 与普通文本不建链，凭证路径/文件不存在/未选择或缺少工作区显示可读提示；危险协议/原始 HTML 安全策略不变）；工具卡片（工具名、参数摘要、状态、耗时、结果截断预览；完整输出落盘 artifacts，Web 暂未提供下载入口）；过程叙述与最终回答视觉分层；错误可读。
+- 对话：流式 Markdown（安全渲染、代码块带语言类名、行号与本地打包语法高亮：常用语言 token 以 React 元素节点渲染、多行 token 保持行对齐、未知/未注册语言回退纯文本、明/暗主题变量配色；内联代码若为工作区相对路径形态（`path` / `path:line` / `path:line-line`，行号 1-based；需含 `/` 或常见源码/配置扩展名，裸标识如 `console.log`、`Math.max`、`process.env` 不建链；链接文本内的内联代码保持纯 `<code>`，不嵌套交互元素）则渲染为可点击按钮（按钮语义、键盘可达、`data-file-path`/`data-line`/`data-end-line` 与含目标行范围的 `aria-label`），点击切换到文件页并按当前会话工作区加载该文件、滚动并高亮目标行或行范围；绝对路径、盘符路径、`..` 越界、URL 与普通文本不建链，凭证路径/文件不存在/未选择或缺少工作区显示可读提示；危险协议/原始 HTML 安全策略不变）；工具卡片（工具名、参数摘要、状态、耗时、结果截断预览；完整输出落盘 artifacts 时提供「查看完整输出」与「下载」入口：预览弹窗带加载/错误/重试状态、仅渲染前 50000 字符并在超出时提示下载（不一次性撑爆 DOM）、关闭按钮 + Escape 关闭 + 焦点陷阱（document 级监听，焦点因控件禁用/卸载落到 body 时仍生效）与关闭后焦点恢复；下载经认证 artifact 端点读取后以 Blob 保存为 `<toolCallId>.txt`；`fullOutputPath` 仅作为存在标记不渲染，页面不展示数据目录/artifacts 绝对路径（工作区路径按既有设计在侧栏显示；工具输出正文为原始输出，应用中自身拼接的「完整输出已落盘：…」「恢复日志：…」状态行在显示层脱敏））；过程叙述与最终回答视觉分层；错误可读。
 - 模型切换：对话顶部/侧栏模型选择器，切换调用 `PATCH /api/sessions/:id`（保留历史、显示 `session.model_changed`、按目标模型 `context_window` 重估有效预算并在需要时提示压缩）；不等同于新建会话。
 - 审批弹窗：**目的**（`purpose`）、命令/操作、风险原因（含 low/medium/high）、cwd、diff/文件预览、`本次允许` / `本会话允许同类` / `拒绝并说明`；多个 pending 队列；刷新/重连恢复；键盘可达；凭证值仅掩码展示。
 - 权限模式选择器：会话内可切换（切换需确认并记录，发 `permission.mode_changed`）；新建会话继承 `settings.json` 默认权限模式；显示当前模式；`full` 时仍提示凭证/工作区外门禁。
@@ -752,9 +753,9 @@ interface EphemeralEvent<T = unknown> {
 - **工具与存储专项**：apply_patch 预校验全成全败、提交中途失败回滚、journal 启动恢复；edit_file v1 归一化行映射/多匹配/`replace_all`/NFKC 反例；write/edit/apply_patch 快照与按 turn 恢复；SQLite WAL/迁移/单写者 seq 与 `UNIQUE(session_id, seq)`；settings.json 校验/原子写/备份；FTS5 trigram 中文与 LIKE 回退（短查询）。
 - **上下文与记忆专项**：注入消息按字面持久化（seq/kind/epoch/covers_seq）、压缩新 epoch 不编辑旧行、仅用存字节重建、undo 触发 `cache.prefix_changed`、指纹/缓存统计；pinned 1.5k 预算截断、recall top 8/2k 上限、隔离候选不注入、软删除过滤、Memory 镜像重建。
 - **审查与 CLI 专项**：单一 `ReviewResult` 渲染 md/json、校验重试一次、`--per-file`、默认静态/`--allow-exec`、headless 审批 DENY、审查根与 POSIX 相对化、无配置退出 2；`cra2 uninstall` 默认确认值/运行服务拒绝/只清登记变量（临时目录测试）。
-- **API/SSE 专项**：durable seq 事务与唯一约束、`Last-Event-ID` 只重放 durable、ephemeral 无 seq；`clientMessageId` 幂等与 409、审批已处理 409、`PUT /api/config` key 语义、`PATCH /api/sessions/:id` 模型切换；onboarding bootstrap 标记；`POST /api/config/provider-models` 契约（模型目录查询、未知 provider/无 key/上游失败 envelope 与掩码）。
+- **API/SSE 专项**：durable seq 事务与唯一约束、`Last-Event-ID` 只重放 durable、ephemeral 无 seq；`clientMessageId` 幂等与 409、审批已处理 409、`PUT /api/config` key 语义、`PATCH /api/sessions/:id` 模型切换；onboarding bootstrap 标记；`POST /api/config/provider-models` 契约（模型目录查询、未知 provider/无 key/上游失败 envelope 与掩码）；`GET /api/sessions/:id/artifacts/:toolCallId` 契约（Bearer/cookie 认证、401、字符白名单与路径穿越/点段拒绝、跨会话隔离、不存在/不存在会话 404、大小上限 413、二进制/无效 UTF-8 422、错误 envelope 与响应不泄露服务器绝对路径、真实截断工具输出可读）。
 - **模型目录与预设回归专项**：`listProviderModels` 假 HTTP（成功/401/5xx/超时/取消/畸形响应/密钥掩码，无真实网络）；9 个内置预设各取代表模型断言 `thinking`/`temperature`/`max_tokens`/`context_window` 的解析与请求体。
-- **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、Markdown 代码块本地高亮（token 类名、未知语言纯文本回退、代码内脚本不执行）、聊天内联代码与审查 findings 文件链接跳转（目标行/范围高亮与滚动、不存在文件/凭证路径/无工作区可读提示）、审查页、设置、会话导出；Windows 可运行。
+- **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、Markdown 代码块本地高亮（token 类名、未知语言纯文本回退、代码内脚本不执行）、聊天内联代码与审查 findings 文件链接跳转（目标行/范围高亮与滚动、不存在文件/凭证路径/无工作区可读提示）、截断工具输出的完整输出预览弹窗（截断预览、焦点、Escape 关闭）与 Blob 下载（`<toolCallId>.txt`）且页面不出现服务器绝对路径、审查页、设置、会话导出；Windows 可运行。
 - **评测（eval）**：`cra2 eval` 读取 `eval/cases/*.json`（严格校验的声明式用例：任务、内联输入文件、脚本化模型响应、预期断言：JSON 结构、文件变更、findings 命中；trace 检查：工具调用约束、模型调用上限/无重复循环、审批请求/允许/拒绝与 headless 自动拒绝、max_rounds 收尾前缀事件与收尾调用禁用工具、关键提示消息内容、模型调用内容、逐文件独立会话数；契约：ReviewResult 严格 schema 与单一结果渲染、durable 事件 envelope/payload schema、tool.started/completed 一一配对；成本/缓存：tokens、cached tokens（未知不写 0）、cacheHitRate、耗时）；用真实 core + 确定性脚本化假模型执行，评测框架不发起网络请求（用例为可信配置，review 输入路径限制在临时工作区内；`request.allowExec` 仅用于 review 用例（默认 false），开启后按 `permissionMode`/headless 规则在临时工作区执行命令；agent 用例使用完整工具集（不读取 `allowExec`），命令受 `permissionMode`/`headless`/`approvalPolicy` 约束，cwd 限定临时工作区）；每用例默认 30s 超时中止；输出 JSON/Markdown 报告，失败用例退出码 1，用例文件/参数/重复 id 错误退出码 2；LLM Rubric 仅作可选非 CI 工具（v1 未接入）。
 - 质量门禁：`pnpm -r typecheck`、`pnpm -r lint`、`pnpm -r test` 全绿；禁止空测试集；提交前自测。
 - **pnpm 原生依赖构建**：pnpm 11 默认不执行依赖构建脚本；须在 `pnpm-workspace.yaml` 显式允许 `better-sqlite3`、`@vscode/ripgrep` 等原生依赖（pnpm 11 实际配置键为 `allowBuilds`，对应旧版 `onlyBuiltDependencies`），否则安装后二进制不可用；干净安装（`pnpm install --frozen-lockfile`）与构建演练已验证。
