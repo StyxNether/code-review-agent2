@@ -7,6 +7,7 @@ import {
   createLlmSummarizer,
   createReviewRunner,
   createSessionAgent,
+  createSessionMemoryExtractor,
   createSessionService,
   createWorkspace,
   type ChatModelPort,
@@ -107,15 +108,6 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
       logger.error(`会话 ${sessionId} 上下文压缩摘要不可用，已回退确定性折叠（${reason}）`);
     },
   });
-  const sessionService = createSessionService({
-    database: storage.database,
-    sessions: storage.sessions,
-    snapshots: storage.snapshots,
-    context,
-    reviews: storage.reviews,
-    clock: storage.database.clock,
-    maxContextTokens: budget,
-  });
   const hub = new EventHub();
   const agents = new Map<string, SessionRuntime>();
   const deletingSessions = new Set<string>();
@@ -131,6 +123,29 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
         hub.publishDurable(envelopeFromRecord(record));
         return record;
       },
+    },
+  });
+  const sessionMemoryExtractor = createSessionMemoryExtractor({
+    sessions: storage.sessions,
+    memory,
+    llm: (session) => llmForSession(session),
+    enabled: () => config.readSettings().settings.memory.enabled,
+    onDiagnostic: ({ sessionId, message, cause }) => {
+      logger.error(`会话 ${sessionId} 自动记忆提取：${message}`, cause);
+    },
+    clock: storage.database.clock,
+  });
+  const sessionService = createSessionService({
+    database: storage.database,
+    sessions: storage.sessions,
+    snapshots: storage.snapshots,
+    context,
+    reviews: storage.reviews,
+    clock: storage.database.clock,
+    maxContextTokens: budget,
+    memoryExtractor: sessionMemoryExtractor,
+    onMemoryExtractionError: ({ sessionId, error }) => {
+      logger.error(`会话 ${sessionId} 自动记忆提取异常`, error);
     },
   });
 

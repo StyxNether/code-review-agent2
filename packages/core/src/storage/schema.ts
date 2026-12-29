@@ -93,6 +93,7 @@ export const sessionsTable = sqliteTable('sessions', {
   lastRequestPrefixFingerprint: text('last_request_prefix_fingerprint'),
   lastRequestHistoryJson: text('last_request_history_json'),
   lastRequestEpoch: integer('last_request_epoch'),
+  memoryExtractedAt: text('memory_extracted_at'),
 });
 
 /** Append-only conversation and injected messages. */

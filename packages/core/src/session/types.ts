@@ -43,6 +43,8 @@ export interface SessionRecord {
   /** JSON array of logical message ids of the previous request (prefix continuity check). */
   lastRequestHistoryJson?: string;
   lastRequestEpoch?: number;
+  /** When the archived session's automatic memory extraction completed. */
+  memoryExtractedAt?: string;
 }
 
 export interface MessageRecord {
@@ -136,6 +138,7 @@ export interface SessionPatch {
   status?: SessionStatus;
   archived?: boolean;
   maxContextTokens?: number | null;
+  memoryExtractedAt?: string | null;
 }
 
 export interface SessionContextStatePatch {

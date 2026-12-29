@@ -475,9 +475,9 @@ interface MemoryEntry {
 ### 9.3 写入路径（候选 → 校验 → 对齐 → 提交）
 
 - **触发与自动提交边界**：
-  - 仅两类可自动提交：① **用户来源的明确纠正/长期偏好**（`origin=user`，来自用户消息或 UI 录入）；② **会话结束摘要**（`origin=assistant`，会话收尾时生成）。
+  - 仅两类可自动提交：① **用户来源的明确纠正/长期偏好**（`origin=user`，来自用户消息或 UI 录入）；② **会话归档摘要**（`origin=assistant`、`source=session_summary`，会话归档时用当前模型生成一次）。
   - 工具/文件/仓库内容产生的候选（`origin=tool`，包括 `remember` 工具调用、从工具输出/文件内容抽取的事实）一律 `quarantined=true`：**不注入上下文、不计入 pinned 与召回**，仅在 UI/API 展示 provenance（来源、证据、摘要），待用户确认（PATCH 取消隔离）后才变为 active 并参与召回。
-  - 每轮/会话结束的轻量提取器（同模型一次结构化调用，可 `memory.enabled=false` 关闭）只产候选；仅当有值得长期保留的内容才写，避免记闲聊。
+  - **会话归档时的轻量提取器**：`SessionService.setArchived(true)` 在会话首次归档时调用 `createSessionMemoryExtractor`——用会话当前模型做一次无工具结构化调用（输入为会话摘要/最近可见消息的受控裁剪，默认最近 20 条、总计 6000 字符、30s 超时），输出候选 JSON 数组；候选经 `MemoryService.commitSessionSummary` 走既有的 evidence 必填、密钥拒存、PII 掩码、去重/supersede 与自动提交校验。仅当有值得长期保留的内容才写（空数组允许）；提取成功（含 0 条）后写入 `sessions.memory_extracted_at` 保证幂等（重复归档/反归档再归档不重复调用）；`settings.memory.enabled=false` 时不发起模型调用；模型失败/超时/无效 JSON/候选被拒绝不使归档失败，并通过诊断回调与日志可观察。
 - **候选 schema**：`{kind, scope, key?, content, evidence, importance?, ttl?}`；`key` 省略时由代码生成归一化键；`ttl` 映射 `validUntil`；`importance` 缺失由代码给定默认（0.5）。模型只产出候选，**写入决定不交给模型**：
   1. **校验**：schema 校验、长度截断/拒绝、密钥/PII 脱敏扫描（`sk-*`、token、密码、邮箱/手机号等模式 → 拒绝或打码）、scope 合法性、**`evidence` 必填非空**（缺失则拒绝）；工具/文件来源标记 `origin=tool` 并隔离；
   2. **对齐**：按 `(scope, projectId, key)` 查现有 active 条目 + FTS 近邻；相同内容 → 仅更新 `lastUsedAt/importance`（no-op）；冲突/更新 → 新条目 append 并 `supersedes` 旧条目（旧条目 `status=superseded`，保留历史可见）；一次性例外不写成普遍规则（提示词 + kind/ttl 约束）；
@@ -553,7 +553,7 @@ interface MemoryEntry {
 
 - `schema_migrations(version, applied_at)`
 - `workspaces(id, path, path_real, name, created_at)`
-- `sessions(id, workspace_id, title, model_ref, permission_mode, status, created_at, updated_at, archived, static_prefix_fingerprint, context_epoch)`
+- `sessions(id, workspace_id, title, model_ref, permission_mode, status, created_at, updated_at, archived, static_prefix_fingerprint, context_epoch, memory_extracted_at)`
 - `messages(id, session_id, seq, role, kind, content_json, tool_calls_json, tool_call_id, internal, turn_id, epoch, covers_seq_start, covers_seq_end, created_at)` — 只追加；`kind` 区分 user/assistant/tool 与注入消息（`internal_status`/`internal_memory`/`internal_environment`/`internal_summary`）；注入消息按字面内容与 `seq`/`kind`/`epoch`/`covers_seq` 范围持久化；旧行永不编辑；`UNIQUE(session_id, seq)`；undo 标记在 `turns`
 - `turns(id, session_id, run_id, user_message_id, client_message_id, status, created_at, finished_at)` — `UNIQUE(session_id, client_message_id)` 支持消息提交幂等
 - `runs(id, session_id, kind: 'chat'|'review', status: 'running'|'completed'|'failed'|'cancelled'|'interrupted', model, started_at, finished_at, usage_json, error_json, permission_mode)`
@@ -603,7 +603,7 @@ interface MemoryEntry {
 | `POST /api/config/test` | 供应商连通自检（probe；`cra2 config test` 复用同一 core probe） |
 | `GET/POST /api/workspaces` | 列/添加工作区（添加校验目录存在） |
 | `GET/POST /api/sessions` | 会话列表/新建 |
-| `GET/PATCH/DELETE /api/sessions/:id` | 查看；`PATCH` 接受 `{title?, modelRef?, permissionMode?}`（模型切换保留历史、发 `session.model_changed`、重估预算；权限切换发 `permission.mode_changed`）；删除 |
+| `GET/PATCH/DELETE /api/sessions/:id` | 查看；`PATCH` 接受 `{title?, modelRef?, permissionMode?, archived?}`（模型切换保留历史、发 `session.model_changed`、重估预算；权限切换发 `permission.mode_changed`；归档时触发一次会话摘要记忆提取，见 §9.3）；删除 |
 | `POST /api/sessions/:id/messages` | body `{text, clientMessageId}`；`clientMessageId` 幂等去重；已有活动 Run 返回 409；返回 `{runId, userMessageSeq}` |
 | `POST /api/sessions/:id/cancel` | 取消当前 run |
 | `POST /api/sessions/:id/undo` | 作废上一 turn（追加 `turn.undone`；文件快照恢复需确认） |

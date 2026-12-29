@@ -755,6 +755,89 @@ describe('memory and usage endpoints', () => {
   });
 });
 
+describe('session archive memory extraction wiring', () => {
+  async function waitForRun(server: ServerApp, sessionId: string, expected: number): Promise<void> {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const detail = await jsonOf<{ runs: Array<{ status: string }> }>(
+        await api(server, `/api/sessions/${sessionId}`),
+      );
+      if (detail.runs.length >= expected && detail.runs.every((run) => run.status !== 'running')) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error('run did not finish in time');
+  }
+
+  it('extracts session_summary memory on archive and is idempotent', async () => {
+    const extraction = JSON.stringify([
+      {
+        kind: 'semantic',
+        scope: 'project',
+        key: 'project.command',
+        content: '项目使用 pnpm test 运行测试',
+        evidence: ['用户消息：我们项目使用 pnpm test 运行测试'],
+        importance: 0.8,
+      },
+    ]);
+    const t = await createTestServer({
+      steps: [
+        { kind: 'text', text: '好的，记住了。', usage: { inputTokens: 20, outputTokens: 5 } },
+        { kind: 'text', text: extraction, usage: { inputTokens: 30, outputTokens: 10 } },
+      ],
+    });
+    try {
+      const { workspaceId, sessionId } = await createWorkspaceAndSession(t.server, t.workspaceDir, {
+        permissionMode: 'auto',
+      });
+      const send = await api(t.server, `/api/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        json: { text: '我们项目使用 pnpm test 运行测试', clientMessageId: 'mem-archive-1' },
+      });
+      expect(send.status).toBe(202);
+      await waitForRun(t.server, sessionId, 1);
+      const archived = await api(t.server, `/api/sessions/${sessionId}`, {
+        method: 'PATCH',
+        json: { archived: true },
+      });
+      expect(archived.status).toBe(200);
+      expect(t.model.calls).toHaveLength(2);
+      expect(t.model.calls[1]?.[0]?.content).toContain('会话记忆提取器');
+      expect(t.model.calls[1]?.[1]?.content).toContain('我们项目使用 pnpm test 运行测试');
+
+      const memories = await jsonOf<{
+        memories: Array<{
+          content: string;
+          origin: string;
+          key: string;
+          quarantined: boolean;
+          evidence: string[];
+        }>;
+      }>(await api(t.server, `/api/memory?scope=all&projectId=${workspaceId}`));
+      expect(memories.memories).toHaveLength(1);
+      expect(memories.memories[0]).toMatchObject({
+        content: '项目使用 pnpm test 运行测试',
+        origin: 'assistant',
+        key: 'project.command',
+        quarantined: false,
+      });
+
+      // Unarchiving and archiving again must not trigger another extraction.
+      expect(
+        (await api(t.server, `/api/sessions/${sessionId}`, { method: 'PATCH', json: { archived: false } }))
+          .status,
+      ).toBe(200);
+      expect(
+        (await api(t.server, `/api/sessions/${sessionId}`, { method: 'PATCH', json: { archived: true } }))
+          .status,
+      ).toBe(200);
+      expect(t.model.calls).toHaveLength(2);
+    } finally {
+      await t.cleanup();
+    }
+  });
+});
+
 describe('context compaction summarizer wiring', () => {
   async function waitForRuns(server: ServerApp, sessionId: string, expected: number): Promise<void> {
     for (let attempt = 0; attempt < 200; attempt += 1) {

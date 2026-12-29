@@ -245,6 +245,11 @@ export const MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_reviews_session ON reviews(session_id)`,
     ],
   },
+  {
+    version: 4,
+    name: 'm7_session_memory_extraction',
+    statements: [`ALTER TABLE sessions ADD COLUMN memory_extracted_at TEXT`],
+  },
 ];
 
 export interface MigrationResult {

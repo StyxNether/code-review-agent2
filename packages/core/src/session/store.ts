@@ -104,6 +104,7 @@ function rowToSession(row: SessionRow): SessionRecord {
       : {}),
     ...(row.lastRequestHistoryJson !== null ? { lastRequestHistoryJson: row.lastRequestHistoryJson } : {}),
     ...(row.lastRequestEpoch !== null ? { lastRequestEpoch: row.lastRequestEpoch } : {}),
+    ...(row.memoryExtractedAt !== null ? { memoryExtractedAt: row.memoryExtractedAt } : {}),
   };
 }
 
@@ -434,6 +435,9 @@ export function createSessionStore(database: StorageDatabase): SessionStore {
             }
           }
           values.maxContextTokens = patch.maxContextTokens;
+        }
+        if (patch.memoryExtractedAt !== undefined) {
+          values.memoryExtractedAt = patch.memoryExtractedAt;
         }
         orm.update(sessionsTable).set(values).where(eq(sessionsTable.id, id)).run();
         return selectSession(id);
