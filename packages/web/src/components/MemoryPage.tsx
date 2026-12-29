@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type {
   MemoryEntry,
   MemoryEvent,
@@ -31,7 +31,10 @@ const STATUS_LABELS: Record<string, string> = {
 
 export function MemoryPage({ workspaces }: MemoryPageProps): ReactNode {
   const [scope, setScope] = useState<'all' | MemoryScope>('all');
-  const [projectId, setProjectId] = useState('');
+  // Default to the first workspace so project memories are visible immediately
+  // (scope=all + projectId lists both user and that project's memories).
+  const [projectId, setProjectId] = useState(workspaces[0]?.id ?? '');
+  const projectInitialized = useRef(workspaces.length > 0);
   const [includeQuarantined, setIncludeQuarantined] = useState(true);
   const [includeDeleted, setIncludeDeleted] = useState(false);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
@@ -43,7 +46,16 @@ export function MemoryPage({ workspaces }: MemoryPageProps): ReactNode {
   const [searchResult, setSearchResult] = useState<MemorySearchResponse | null>(null);
 
   const [newScope, setNewScope] = useState<MemoryScope>('user');
-  const [newProjectId, setNewProjectId] = useState('');
+  const [newProjectId, setNewProjectId] = useState(workspaces[0]?.id ?? '');
+
+  useEffect(() => {
+    if (!projectInitialized.current && workspaces.length > 0) {
+      projectInitialized.current = true;
+      const firstId = workspaces[0]?.id ?? '';
+      setProjectId(firstId);
+      setNewProjectId((prev) => (prev === '' ? firstId : prev));
+    }
+  }, [workspaces]);
   const [newKind, setNewKind] = useState<MemoryKind>('semantic');
   const [newContent, setNewContent] = useState('');
   const [newEvidence, setNewEvidence] = useState('');
@@ -192,22 +204,30 @@ export function MemoryPage({ workspaces }: MemoryPageProps): ReactNode {
             </select>
           </label>
           <label className="field">
-            <span>项目 ID（项目记忆必填）</span>
-            <input
-              className="input"
-              aria-label="项目 ID（筛选）"
-              list="workspace-ids"
-              value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
-              placeholder="例如工作区 ID"
-            />
-            <datalist id="workspace-ids">
-              {workspaces.map((workspace) => (
-                <option key={workspace.id} value={workspace.id}>
-                  {workspace.name}
-                </option>
-              ))}
-            </datalist>
+            <span>项目工作区（项目记忆）</span>
+            {workspaces.length > 0 ? (
+              <select
+                className="input"
+                aria-label="项目工作区（筛选）"
+                value={projectId}
+                onChange={(event) => setProjectId(event.target.value)}
+              >
+                <option value="">不限定项目（仅用户记忆）</option>
+                {workspaces.map((workspace) => (
+                  <option key={workspace.id} value={workspace.id}>
+                    {workspace.name} — {workspace.path}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                className="input"
+                aria-label="项目 ID（筛选）"
+                value={projectId}
+                onChange={(event) => setProjectId(event.target.value)}
+                placeholder="例如工作区 ID"
+              />
+            )}
           </label>
         </div>
         <div className="checkbox-row">
@@ -291,13 +311,29 @@ export function MemoryPage({ workspaces }: MemoryPageProps): ReactNode {
             </label>
             {newScope === 'project' && (
               <label className="field">
-                <span>项目 ID</span>
-                <input
-                  className="input"
-                  aria-label="新记忆项目 ID"
-                  value={newProjectId}
-                  onChange={(event) => setNewProjectId(event.target.value)}
-                />
+                <span>项目工作区</span>
+                {workspaces.length > 0 ? (
+                  <select
+                    className="input"
+                    aria-label="新记忆项目 ID"
+                    value={newProjectId}
+                    onChange={(event) => setNewProjectId(event.target.value)}
+                  >
+                    <option value="">选择工作区…</option>
+                    {workspaces.map((workspace) => (
+                      <option key={workspace.id} value={workspace.id}>
+                        {workspace.name} — {workspace.path}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    className="input"
+                    aria-label="新记忆项目 ID"
+                    value={newProjectId}
+                    onChange={(event) => setNewProjectId(event.target.value)}
+                  />
+                )}
               </label>
             )}
           </div>
@@ -340,7 +376,13 @@ export function MemoryPage({ workspaces }: MemoryPageProps): ReactNode {
         </div>
         {loading && <div className="loading">加载中…</div>}
         {!loading && displayedMemories.length === 0 && (
-          <div className="muted">{searchResult !== null ? '没有匹配的记忆' : '暂无记忆'}</div>
+          <div className="muted">
+            {searchResult !== null
+              ? '没有匹配的记忆'
+              : projectId === ''
+                ? '暂无记忆（未选择项目工作区时仅显示用户记忆；选择工作区可查看项目记忆）'
+                : '暂无记忆'}
+          </div>
         )}
         <div className="memory-list">
           {displayedMemories.map((memory) => (

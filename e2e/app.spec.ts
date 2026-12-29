@@ -133,12 +133,44 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   await expect(reviewResult).toContainText('发现 1 个严重问题');
 
   // --- Memory page ---
+  const workspaceId = await page.evaluate(async () => {
+    const response = await fetch('/api/bootstrap');
+    const boot = (await response.json()) as { workspaces: Array<{ id: string }> };
+    return boot.workspaces[0]?.id ?? '';
+  });
+  expect(workspaceId).not.toBe('');
+  await page.evaluate(async (projectId) => {
+    const response = await fetch('/api/memory', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'semantic',
+        scope: 'project',
+        projectId,
+        content: 'E2E 项目记忆：使用 vitest 测试',
+        evidence: ['端到端测试预置'],
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`seed project memory failed: ${String(response.status)}`);
+    }
+  }, workspaceId);
   await page.getByRole('button', { name: '记忆', exact: true }).click();
   await expect(page.getByTestId('memory-page')).toBeVisible();
+  await expect(page.getByLabel('项目工作区（筛选）')).toHaveValue(workspaceId);
+  await expect(page.getByTestId('memory-card').first()).toContainText('E2E 项目记忆：使用 vitest 测试');
   await page.getByLabel('新记忆内容').fill('E2E 使用 pnpm 管理依赖');
   await page.getByLabel('新记忆证据').fill('端到端测试');
   await page.getByRole('button', { name: '写入记忆' }).click();
+  await expect(page.getByTestId('memory-card')).toHaveCount(2);
+  await expect(page.getByTestId('memory-page')).toContainText('E2E 项目记忆：使用 vitest 测试');
+  await expect(page.getByTestId('memory-page')).toContainText('E2E 使用 pnpm 管理依赖');
+  // Clearing the workspace filter keeps the anti-leak rule: only user memories.
+  await page.getByLabel('项目工作区（筛选）').selectOption('');
+  await expect(page.getByTestId('memory-card')).toHaveCount(1);
   await expect(page.getByTestId('memory-card').first()).toContainText('E2E 使用 pnpm 管理依赖');
+  await page.getByLabel('项目工作区（筛选）').selectOption(workspaceId);
+  await expect(page.getByTestId('memory-card')).toHaveCount(2);
   await page.getByLabel('搜索记忆').fill('pnpm');
   await page.getByRole('button', { name: '搜索', exact: true }).click();
   await expect(page.getByTestId('memory-search-result')).toContainText('命中 1 条');
