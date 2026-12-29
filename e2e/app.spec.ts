@@ -126,6 +126,11 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   await expect(page.locator('.report-preview')).toContainText('# 代码审查报告');
   await page.getByRole('button', { name: '查看 JSON' }).click();
   await expect(page.locator('.report-preview')).toContainText('"severity": "严重"');
+  // Empty path list in paths mode reviews the whole workspace (project kind).
+  await page.getByLabel('审查路径').fill('');
+  await page.getByTestId('review-run').click();
+  await expect(reviewResult).toContainText('kind: project');
+  await expect(reviewResult).toContainText('发现 1 个严重问题');
 
   // --- Memory page ---
   await page.getByRole('button', { name: '记忆', exact: true }).click();

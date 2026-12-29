@@ -91,7 +91,11 @@ export function ReviewPage({ workspaces, onOpenSession }: ReviewPageProps): Reac
           : undefined;
       const body: ReviewCreateRequest = {
         workspaceId,
-        ...(mode === 'stdin' ? { stdin: stdinText } : paths !== undefined && paths.length > 0 ? { paths } : {}),
+        // The API requires paths or stdin; an empty path list in paths mode
+        // means "review the whole workspace" (Design §12.2 / README).
+        ...(mode === 'stdin'
+          ? { stdin: stdinText }
+          : { paths: paths !== undefined && paths.length > 0 ? paths : ['.'] }),
         perFile,
         allowExec,
         permissionMode,
