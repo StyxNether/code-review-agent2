@@ -33,7 +33,7 @@
 
 **主要扣分（进入 §6 整改）**
 
-1. **提交阻断**：`origin/main` 停在 M5（`0670d8b`），本地领先 2 个 commit（M6 `e88f212` + `.gitignore` chore `87c7d86`）；`git push origin main` 当前因网络超时失败。
+1. **提交阻断（评审收尾时已解决）**：评审中发现 `origin/main` 停在 M5（`0670d8b`），本地领先 2 个 commit（M6 `e88f212` + `.gitignore` chore `87c7d86`）；收尾时网络恢复，已成功推送 `279a55b`（含 M6、chore 与本评审文档），`origin/main == HEAD`，匿名访问仓库返回 HTTP 200（public）。
 2. **功能实质缺陷**：Web 审查页“留空 = 整个工作区”实际返回 422（F-1）；服务运行期间执行 `cra2 sessions ...` / `cra2 review` 会触发启动恢复，破坏活动 run 与待审批（F-2）；README/Design 承诺的“会话摘要自动提交记忆”与“LLM 归档摘要”未接线（F-3 / F-4）。
 3. **契约漂移**：`CoreRuntimePort` 未按文档导出、Design §19.1 签名与占位字段和实现不一致、`createCore().createTaskRuntime` 不绑定 workspace 导致工具静默失败（A-1）。
 4. **边界与安全一致性**：Web 保存设置会把 schema 默认 `command.timeoutMs` 落盘、遮蔽 `CRA2_EXEC_TIMEOUT`（F-6）；凭证文件写前快照以原文写入 artifacts，与“artifacts 一律掩码”的承诺矛盾（F-5）；无锚点纯新增 patch hunk 静默插到文件顶部（F-8）等。
@@ -66,7 +66,7 @@
 
 - 三条独立只读审计线索：① 功能完整性与边界（对照 README/Design 核查实现与测试）；② Agent 架构与代码质量（分层、模式、类型、错误处理、测试质量）；③ 文档、提交物与 H2 复用就绪度。主评审对全部关键结论逐条回读源码/文档复核。
 - 实测门禁：见 §3.1（typecheck / lint / test / build / e2e / eval / 离线安装）。
-- 未做的验证：不发起真实 LLM 网络请求（遵守仓库约束，测试内仅 fake/mock）；不做人工用户体验主观打分；不评审 H2 工作区；未在线核验 GitHub 仓库公开性（网络不可达）。
+- 未做的验证：不发起真实 LLM 网络请求（遵守仓库约束，测试内仅 fake/mock）；不做人工用户体验主观打分；不评审 H2 工作区。GitHub 仓库公开性在评审收尾网络恢复后已核验（匿名访问 HTTP 200）。
 - 行号均基于被评审版本 `87c7d86`。
 
 ### 2.3 评分细则
@@ -254,7 +254,8 @@
 
 #### P0-1 推送远端（提交阻断）
 
-- **问题与证据**：`origin/main` 停在 `0670d8b`（M5）；本地领先 2 个 commit（M6 `e88f212` + `.gitignore` chore `87c7d86`）；`git push origin main` 超时。远端仓库缺少 M6（CLI、eval、uninstall、文档更新）即核心提交物不完整。
+- **状态：✅ 已于 2026-12-29 评审收尾完成**——网络恢复后 `git push origin main` 成功，`origin/main == HEAD == 279a55b`（含 M6、chore、本评审文档）；匿名访问 GitHub 仓库返回 HTTP 200（public）。下一轮无需重复；后续整改 commit 仍需按流程推送。
+- **问题与证据（评审时）**：`origin/main` 停在 `0670d8b`（M5）；本地领先 2 个 commit（M6 `e88f212` + `.gitignore` chore `87c7d86`）；`git push origin main` 超时。远端仓库缺少 M6（CLI、eval、uninstall、文档更新）即核心提交物不完整。
 - **整改方案**：网络恢复后执行 `git push origin main`；用无痕/未登录浏览器或 `curl` 确认仓库为 public 且能看到 M6 文件与 `docs/Design.md`；再推送本评审文档 commit。若仍失败，在最终汇报中给出可复制命令与状态。
 - **验收标准**：`git rev-parse origin/main` == `git rev-parse HEAD`；远程页面可匿名访问且包含 `packages/cli/src/eval/`、`README.md`、`docs/Design.md`、`docs/REVIEW.md`。
 - **涉及**：git 远程（无源码改动）。
@@ -432,12 +433,12 @@
 
 | 检查项 | 状态 | 说明 / 证据 |
 |---|---|---|
-| 源代码仓库（GitHub/Gitee） | ⚠ 待推送 | `origin/main = 0670d8b`（M5），本地领先 2 个 commit（`e88f212` M6 + `87c7d86` chore）；`git push` 超时；需网络恢复后推送并确认 public（P0-1） |
+| 源代码仓库（GitHub/Gitee） | ✔ 已推送（2026-12-29 评审收尾） | `origin/main == HEAD == 279a55b`（含 M6 `e88f212`、`87c7d86` chore、本评审文档）；repo 为 public（匿名访问 HTTP 200）。后续整改 commit 需继续推送 |
 | 文档 README.md / Design.md | ✔ 已入库 | 结构/内容/统计与实现基本一致；D-1～D-4 由 P0-2 / P1-1 / P1-2 / P1-8 修正 |
 | 演示视频（≤1 分钟，可选） | ✖ 未提供 | 可选；P1-8 在 README 提供录制脚本/大纲 |
 | 备份包（学号姓名，<200M） | ✖ 需用户本地完成 | P1-8 提供打包步骤（排除 node_modules/out/.git/数据目录/密钥/PPT）；仓库内不得出现学号姓名 |
 | 仓库卫生（无 PPT/out/tmp/密钥/本机路径） | ✔ 通过 | `git ls-files` 267 项仅源码/测试/配置/README/Design；`.gitignore` 覆盖 `out/`、`.env*`、`AGENTS.md`、`docs/PROGRESS.md`、`*.pptx`；grep 仅测试占位 `sk-*`，无本机用户路径 |
-| 公开仓库可访问性 | ⚠ 待核验 | 网络不通未在线验证（P0-1 时确认） |
+| 公开仓库可访问性 | ✔ 通过 | 匿名 `curl` 返回 HTTP 200（public） |
 | LICENSE | ✖（可选） | 无 LICENSE 文件；建议补 MIT 或课程作业声明（P2） |
 | CI | ✖（可选） | 无 `.github/workflows`；可加离线门禁（P2-11） |
 | 版本标识 | ⚠ | 全部 `0.0.0` → P1-8 改为 `1.0.0` |
@@ -497,7 +498,7 @@ H2 在 H1 侧的主要风险集中在 **P0-2（类型/契约命名）** 与 **P1
 ## 10. 整改勾选表（下一轮填写）
 
 **P0**
-- [ ] P0-1 推送远端（`origin/main == HEAD`；仓库 public 已确认）
+- [x] P0-1 推送远端（2026-12-29 评审收尾已推送 `279a55b`；`origin/main == HEAD`；匿名访问 HTTP 200）
 - [ ] P0-2 CoreRuntimePort v1 契约对齐（导出类型别名 + Design §19.1/§5.2/§801 修正）
 - [ ] P0-3 Web 审查页留空 = 整个工作区（200 + e2e/单测）
 - [ ] P0-4 CLI 服务运行期间不触发启动恢复（测试）
@@ -523,7 +524,7 @@ H2 在 H1 侧的主要风险集中在 **P0-2（类型/契约命名）** 与 **P1
 
 - 不发起真实 LLM 网络请求；真实供应商错误分支、SDK 实际重试行为、真实 API key 端到端未实测（由现有 fake HTTP/脚本化模型测试覆盖协议层）。
 - 未做人工用户体验/可访问性/键盘路径的主观评估。
-- 未在线核验 GitHub 仓库公开状态与远端内容（网络不可达）。
+- GitHub 仓库公开状态在评审收尾网络恢复后已核验（匿名 HTTP 200）；评审过程中网络不可达期间未核验。
 - H2 工作区未评审；§8 只评估 H1 侧复用契约。
 - 行号基于 `87c7d86`；若后续提交改动文件，引用行号可能偏移，以符号/文件名为准。
 - 全部子代理审计发现已由主评审回读复核关键项；未复核到的细节以代码现状为准，不应直接当作已确认缺陷。
