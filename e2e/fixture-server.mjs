@@ -81,6 +81,23 @@ function createFakeModel() {
         text: '**安全测试** <img src=x onerror="window.__xss=1"> [bad](javascript:window.__xss=2) <script>window.__xss=3</script>',
       };
     }
+    if (userText.includes('highlight-test')) {
+      return {
+        kind: 'text',
+        text: [
+          '**高亮测试**',
+          '',
+          '```ts',
+          'const answer: number = 42;',
+          '// 注释',
+          '```',
+          '',
+          '```unknownlang',
+          'plain <script>window.__xss = 4</script>',
+          '```',
+        ].join('\n'),
+      };
+    }
     if (userText.includes('请创建 hello.txt')) {
       toolCallCounter += 1;
       return {

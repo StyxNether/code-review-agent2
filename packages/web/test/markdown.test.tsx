@@ -20,28 +20,45 @@ function collectSourceFiles(dir: string): string[] {
   return files;
 }
 
+function renderMarkdown(content: string): string {
+  return renderToStaticMarkup(<Markdown content={content} />);
+}
+
+function decodeText(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/** Split rendered markup into per-line chunks (each starts with .code-line). */
+function codeLines(html: string): string[] {
+  return html.split('<span class="code-line">').slice(1);
+}
+
 describe('Markdown security', () => {
   it('sanitizes raw HTML, event handlers and javascript links', () => {
-    const html = renderToStaticMarkup(
-      <Markdown
-        content={[
-          '# 标题',
-          '',
-          '**加粗** 与 `代码`',
-          '',
-          '<script>window.__xss = 1</script>',
-          '',
-          '<img src="x" onerror="alert(1)" />',
-          '',
-          '[点击](javascript:alert(1))',
-          '',
-          '[正常链接](https://example.com/path)',
-          '',
-          '```ts',
-          'const value = 1;',
-          '```',
-        ].join('\n')}
-      />,
+    const html = renderMarkdown(
+      [
+        '# 标题',
+        '',
+        '**加粗** 与 `代码`',
+        '',
+        '<script>window.__xss = 1</script>',
+        '',
+        '<img src="x" onerror="alert(1)" />',
+        '',
+        '[点击](javascript:alert(1))',
+        '',
+        '[正常链接](https://example.com/path)',
+        '',
+        '```ts',
+        'const value = 1;',
+        '```',
+      ].join('\n'),
     );
     expect(html).not.toContain('<script');
     expect(html).not.toContain('onerror');
@@ -49,19 +66,194 @@ describe('Markdown security', () => {
     expect(html).toContain('<h1>标题</h1>');
     expect(html).toContain('<strong>加粗</strong>');
     expect(html).toContain('href="https://example.com/path"');
-    expect(html).toContain('const value = 1;');
+    expect(decodeText(html)).toContain('const value = 1;');
     expect(html).toContain('code-block');
     expect(html).toContain('code-line-no');
+    expect(html).toContain('hljs-keyword');
   });
 
   it('keeps unsafe links as plain text and marks external links safe', () => {
-    const html = renderToStaticMarkup(
-      <Markdown content={'[xss](javascript:alert(1)) [data](data:text/html,<script>1</script>) [ok](https://a.example)'} />,
+    const html = renderMarkdown(
+      '[xss](javascript:alert(1)) [data](data:text/html,<script>1</script>) [ok](https://a.example)',
     );
     expect(html).not.toContain('javascript:');
     expect(html).not.toContain('data:text/html');
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('target="_blank"');
+  });
+
+  it('escapes HTML and script inside highlighted code blocks', () => {
+    const html = renderMarkdown(
+      ['```html', '<script>window.__xss = 1</script>', '<img src=x onerror="alert(1)">', '```'].join('\n'),
+    );
+    expect(html).not.toContain('<script');
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('</script>');
+    expect(html).toContain('&lt;');
+    expect(html).toContain('hljs-tag');
+    expect(html).toContain('code-line-no');
+    expect(decodeText(html)).toContain('<script>window.__xss = 1</script>');
+    expect(decodeText(html)).toContain('<img src=x onerror="alert(1)">');
+  });
+
+  it('keeps dangerous links inert next to highlighted code blocks', () => {
+    const html = renderMarkdown(
+      ['[点击](javascript:alert(1))', '', '```js', 'const url = "javascript:alert(1)";', '```'].join('\n'),
+    );
+    expect(html).not.toContain('href="javascript:');
+    expect(html).toContain('hljs-string');
+    expect(decodeText(html)).toContain('const url = "javascript:alert(1)";');
+  });
+
+  it('rejects unsafe fence identifiers instead of emitting arbitrary classes', () => {
+    const html = renderMarkdown(['```ts" onmouseover="alert(1)', 'const value = 1;', '```'].join('\n'));
+    expect(html).not.toContain('onmouseover');
+    expect(html).not.toContain('language-ts"');
+    expect(html).not.toContain('hljs-');
+    expect(html).toContain('code-line-no');
+    expect(decodeText(html)).toContain('const value = 1;');
+
+    const emptyInjected = renderMarkdown(['```ts"onmouseover=alert(1)', '```'].join('\n'));
+    expect(emptyInjected).not.toContain('onmouseover');
+    expect(emptyInjected).not.toContain('language-ts');
+    expect(emptyInjected).not.toContain('&quot;');
+    expect(emptyInjected).toContain('code-block');
+  });
+});
+
+describe('Markdown syntax highlighting', () => {
+  it('highlights known languages with token spans and preserves layout', () => {
+    const html = renderMarkdown(
+      [
+        '```ts',
+        'const count: number = 42; // answer',
+        'function greet(name: string) {',
+        '  return `hi ${name}`;',
+        '}',
+        '```',
+      ].join('\n'),
+    );
+    expect(html).toContain('class="code-block-code language-ts"');
+    expect(html).toContain('data-lang="ts"');
+    expect(html).toContain('hljs-keyword');
+    expect(html).toContain('hljs-number');
+    expect(html).toContain('hljs-comment');
+    expect(html).toContain('hljs-string');
+    expect(html).toContain('hljs-title');
+    const lines = codeLines(html);
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toContain('aria-hidden="true">1<');
+    expect(lines[0]).toContain('hljs-keyword');
+    expect(lines[2]).toContain('aria-hidden="true">3<');
+    expect(lines[2]).toContain('hljs-string');
+  });
+
+  it('covers the curated language set and aliases', () => {
+    const cases: Array<{ language: string; code: string; expectedClass: string }> = [
+      { language: 'js', code: 'const value = 1;', expectedClass: 'hljs-keyword' },
+      { language: 'jsx', code: 'const App = () => <div className="x">hi</div>;', expectedClass: 'hljs-tag' },
+      {
+        language: 'tsx',
+        code: 'const App = (props: { name: string }) => <span>{props.name}</span>;',
+        expectedClass: 'hljs-keyword',
+      },
+      { language: 'json', code: '{"name": "cra2", "count": 2}', expectedClass: 'hljs-attr' },
+      { language: 'python', code: 'def greet(name):\n    return f"hi {name}"', expectedClass: 'hljs-keyword' },
+      { language: 'bash', code: 'echo "hello"', expectedClass: 'hljs-built_in' },
+      { language: 'shell', code: 'for f in *.txt; do echo "$f"; done', expectedClass: 'hljs-keyword' },
+      { language: 'sql', code: 'SELECT id FROM users WHERE id = 1;', expectedClass: 'hljs-keyword' },
+      { language: 'yaml', code: 'name: cra2\ncount: 2', expectedClass: 'hljs-attr' },
+      { language: 'css', code: '.card { color: red; }', expectedClass: 'hljs-selector-class' },
+      { language: 'html', code: '<div class="card">hi</div>', expectedClass: 'hljs-tag' },
+      { language: 'xml', code: '<root><item /></root>', expectedClass: 'hljs-tag' },
+      { language: 'markdown', code: '# Title\n\n**bold**', expectedClass: 'hljs-section' },
+      { language: 'c', code: 'int main(void) { return 0; }', expectedClass: 'hljs-type' },
+      { language: 'cpp', code: 'std::string name = "cra2";', expectedClass: 'hljs-string' },
+      { language: 'java', code: 'public class Main { }', expectedClass: 'hljs-keyword' },
+      { language: 'go', code: 'func main() { fmt.Println("hi") }', expectedClass: 'hljs-keyword' },
+      { language: 'rust', code: 'fn main() { println!("hi"); }', expectedClass: 'hljs-keyword' },
+    ];
+    for (const entry of cases) {
+      const html = renderMarkdown([`\`\`\`${entry.language}`, entry.code, '```'].join('\n'));
+      expect(html, entry.language).toContain('class="code-block-code');
+      expect(html, entry.language).toContain(`language-${entry.language}`);
+      expect(html, entry.language).toContain(`data-lang="${entry.language}"`);
+      expect(html, entry.language).toContain(entry.expectedClass);
+    }
+  });
+
+  it('falls back to plain text for unknown languages while keeping line numbers', () => {
+    const html = renderMarkdown(['```unknownlang', 'line one', 'line two', '```'].join('\n'));
+    expect(html).toContain('class="code-block-code language-unknownlang"');
+    expect(html).toContain('data-lang="unknownlang"');
+    expect(html).not.toContain('hljs-');
+    expect(html).toContain('code-line-no');
+    const lines = codeLines(html);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('aria-hidden="true">1<');
+    expect(lines[1]).toContain('aria-hidden="true">2<');
+    expect(html).toContain('line one');
+    expect(html).toContain('line two');
+  });
+
+  it('falls back to plain text for prototype-like language names', () => {
+    for (const language of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      const html = renderMarkdown([`\`\`\`${language}`, 'const value = 1;', '```'].join('\n'));
+      expect(html, language).not.toContain('hljs-');
+      expect(html, language).toContain(`data-lang="${language}"`);
+      expect(html, language).toContain('code-line-no');
+      expect(html, language).toContain('const value = 1;');
+    }
+  });
+
+  it('keeps unlabeled, blank and empty code blocks working', () => {
+    const unlabeled = renderMarkdown(['```', 'plain text', '```'].join('\n'));
+    expect(unlabeled).toContain('class="code-block-code"');
+    expect(unlabeled).toContain('data-lang=""');
+    expect(unlabeled).not.toContain('hljs-');
+    expect(codeLines(unlabeled)).toHaveLength(1);
+    expect(unlabeled).toContain('plain text');
+
+    const empty = renderMarkdown(['```ts', '```'].join('\n'));
+    expect(empty).toContain('code-block');
+    expect(empty).toContain('code-line-no');
+    expect(empty).not.toContain('hljs-');
+    expect(codeLines(empty)).toHaveLength(1);
+
+    const blank = renderMarkdown(['```ts', '', '```'].join('\n'));
+    expect(blank).toContain('code-line-no');
+    expect(blank).not.toContain('hljs-');
+    expect(codeLines(blank)).toHaveLength(1);
+  });
+
+  it('keeps multiline tokens aligned with line numbers and blank lines', () => {
+    const html = renderMarkdown(
+      [
+        '```js',
+        '/* first',
+        '   second */',
+        '',
+        'const tpl = `hello',
+        'world`;',
+        'const done = true;',
+        '```',
+      ].join('\n'),
+    );
+    const lines = codeLines(html);
+    expect(lines).toHaveLength(6);
+    expect(lines[0]).toContain('aria-hidden="true">1<');
+    expect(lines[0]).toContain('hljs-comment');
+    expect(lines[1]).toContain('aria-hidden="true">2<');
+    expect(lines[1]).toContain('hljs-comment');
+    expect(lines[2]).toContain('aria-hidden="true">3<');
+    expect(lines[2]).not.toContain('hljs-');
+    expect(lines[2]).toContain('code-line-text"> <');
+    expect(lines[3]).toContain('aria-hidden="true">4<');
+    expect(lines[3]).toContain('hljs-string');
+    expect(lines[4]).toContain('aria-hidden="true">5<');
+    expect(lines[4]).toContain('hljs-string');
+    expect(lines[5]).toContain('aria-hidden="true">6<');
+    expect(lines[5]).toContain('hljs-keyword');
   });
 });
 

@@ -115,6 +115,26 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   expect(dialogs).toEqual([]);
   await expect(page.locator('img')).toHaveCount(0);
 
+  // --- Local syntax highlighting in fenced code blocks ---
+  await page.getByLabel('消息输入').fill('highlight-test');
+  await page.getByTestId('send-button').click();
+  await expect(page.getByTestId('message-assistant').last()).toContainText('高亮测试');
+  await expect(page.getByTestId('message-streaming')).toHaveCount(0);
+  const highlightMessage = page.getByTestId('message-assistant').last();
+  const highlightedBlock = highlightMessage.locator('code.code-block-code[data-lang="ts"]');
+  await expect(highlightedBlock).toHaveCount(1);
+  await expect(highlightedBlock).toHaveClass(/language-ts/);
+  await expect(highlightedBlock.locator('.hljs-keyword').first()).toHaveText('const');
+  await expect(highlightedBlock.locator('.hljs-number')).toContainText('42');
+  await expect(highlightedBlock.locator('.hljs-comment')).toContainText('注释');
+  await expect(highlightedBlock.locator('.code-line-no')).toHaveCount(2);
+  const plainBlock = highlightMessage.locator('code.code-block-code[data-lang="unknownlang"]');
+  await expect(plainBlock).toHaveCount(1);
+  await expect(plainBlock.locator('.hljs-keyword')).toHaveCount(0);
+  await expect(plainBlock.locator('.code-line-no')).toHaveCount(1);
+  await expect(plainBlock).toContainText('<script>window.__xss = 4</script>');
+  expect(await page.evaluate(() => (window as unknown as { __xss?: unknown }).__xss)).toBeUndefined();
+
   // --- Export download ---
   const [download] = await Promise.all([
     page.waitForEvent('download'),
@@ -357,7 +377,22 @@ test('denying an approval reports the reason back to the model without writing f
     rmSync(target);
   }
 
+  const createdSessionResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/sessions',
+  );
+  const newSessionDetailResponse = page.waitForResponse((response) => {
+    if (response.request().method() !== 'GET') {
+      return false;
+    }
+    return /^\/api\/sessions\/[^/]+$/.test(new URL(response.url()).pathname);
+  });
   await page.getByTestId('new-session').click();
+  const createdSession = (await (await createdSessionResponse).json()) as {
+    session: { id: string };
+  };
+  const detailResponse = await newSessionDetailResponse;
+  expect(new URL(detailResponse.url()).pathname).toBe(`/api/sessions/${createdSession.session.id}`);
   await expect(page.getByTestId('chat-view')).toBeVisible();
   // New sessions inherit the updated default permission (auto) from the first
   // test; switch this session to ask to force a per-write approval.
