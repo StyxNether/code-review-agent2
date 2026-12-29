@@ -16,7 +16,7 @@
 - **上下文工程**：固定 system prompt 与工具定义、只追加历史、尾部状态栏/记忆注入（按字面持久化）、阈值触发压缩（LLM 归档摘要，失败/空输出回退确定性折叠；context epoch 快照）、双前缀指纹、逐调用缓存命中统计（cached tokens）；达最大工具轮次时允许一次无工具收尾调用（唯一前缀例外）
 - **分层记忆**：项目 / 用户长期记忆以 SQLite + FTS5 为真源，Markdown 索引/主题文件为只读生成镜像；候选 → 校验 → 对齐 → 提交；用户纠正/偏好与会话归档时自动提取的会话摘要可自动提交（受 `settings.memory.enabled` 控制，归档只提取一次），工具/文件来源候选隔离待确认；来源与有效期；记忆仅作参考、不是指令
 - **代码审查**：单文件 / 多路径 / 目录 / stdin；`--per-file`；默认静态审查（`--no-exec`），`--allow-exec` 开启命令执行（无交互审批一律拒绝）；内部统一 `ReviewResult` 渲染 `--json` 或 Markdown；分级退出码；Web 审查面板与导出
-- **模型配置**：多供应商 OpenAI 兼容（DeepSeek 默认；DeepSeek / Kimi / OpenAI / 阿里云百炼 / Z.ai / BigModel + OpenRouter 共 9 个预设 + 自定义）；内置经典模型参数预设（Base URL、思考挡位、temperature、上下文窗口、最大输出、工具/图像能力与 API Key 获取页）；Web 引导与设置页提供“预设模型库”一键填入和结构化模型参数编辑；key 明文或环境变量存储；连通自检；旧 `~/.cra` 配置导入；无配置首次启动 Web 引导；`cra2 uninstall`。字段与预设清单见 [docs/MODELS.md](docs/MODELS.md)
+- **模型配置**：多供应商 OpenAI 兼容（DeepSeek 默认；DeepSeek / Kimi / OpenAI / 阿里云百炼 / Z.ai / BigModel + OpenRouter 共 9 个预设 + 自定义）；内置经典模型参数预设（Base URL、思考挡位、temperature、上下文窗口、最大输出、工具/图像能力与 API Key 获取页）；Web 引导与设置页提供“预设模型库”一键填入和结构化模型参数编辑；设置页支持“从供应商刷新模型”（使用已保存的 Base URL 与 API Key 查询 `/models`，仅把缺失模型以字符串简写合并进草稿，可一键加入/撤销，不删除本地模型、不覆写参数）；key 明文或环境变量存储；连通自检；旧 `~/.cra` 配置导入；无配置首次启动 Web 引导；`cra2 uninstall`。字段与预设清单见 [docs/MODELS.md](docs/MODELS.md)
 - **用量**：token 与缓存命中率统计（按调用/会话/模型）
 - **原版功能对照**：原 CLI 的 REPL 命令（`/help`、`/clear`、`/change model`、`/setting`、`/save`、`/load`、`/delete`、`/resume`、`/undo`、`/context`、`/export`、`/process`、`/confirm` 等）、首次向导与 `uninstall` 均映射到 Web/CLI，详见 [Design §2.4](docs/Design.md)
 
@@ -55,7 +55,7 @@ pnpm cra2            # 启动本地服务并打开浏览器（Web 为主）
 - **首次引导**：无配置启动自动进入向导（预设、key 与存储方式、默认模型、可选连通测试），完成后进入会话
 - **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；会话内可切换模型（保留历史，并按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
 - **代码审查**：审查页输入路径或粘贴代码，或选择目录执行项目级审查；默认静态审查，可显式开启命令执行；查看分级 findings 并导出 Markdown/JSON（与 CLI 共用同一结构化结果）
-- **文件 / 记忆 / 设置**：文件浏览与只读查看；项目/用户记忆查看、编辑、隔离候选确认；供应商、模型、思考挡位、模型级 temperature、上下文窗口、最大输出、工具/图像能力、默认权限、上下文阈值、命令超时等（设置页含“预设模型库”一键添加经典供应商/模型，引导页展示选中模型的参数摘要；设置保存仅提交与初始快照相比改动的字段，不落盘 schema 默认值，避免遮蔽 `CRA2_EXEC_TIMEOUT` 等环境变量回退）
+- **文件 / 记忆 / 设置**：文件浏览与只读查看；项目/用户记忆查看、编辑、隔离候选确认；供应商、模型、思考挡位、模型级 temperature、上下文窗口、最大输出、工具/图像能力、默认权限、上下文阈值、命令超时等（设置页含“预设模型库”一键添加经典供应商/模型、“从供应商刷新模型”查询已保存供应商的 `/models` 并仅合并缺失模型为字符串简写、可撤销；引导页展示选中模型的参数摘要；设置保存仅提交与初始快照相比改动的字段，不落盘 schema 默认值，避免遮蔽 `CRA2_EXEC_TIMEOUT` 等环境变量回退）
 
 ### CLI（薄封装）
 
@@ -127,7 +127,7 @@ cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 - `apply_patch` 提交不是跨文件原子事务：内存预校验全成全败，提交中途失败仅能尽力回滚并依赖启动恢复日志
 - 不支持 PDF、图片、音视频、二进制内容；不支持向量嵌入检索（预留接口）；不做 LSP/符号级索引
 - 上下文压缩有损（新 epoch 摘要 ≤4000 tokens，原始轨迹与旧 epoch 行保留在数据库）；本地服务仅绑定 127.0.0.1
-- 模型预设参数为可编辑参考值（来源见 [docs/MODELS.md](docs/MODELS.md)）：`context_window` 作为会话默认上下文预算（按会话当前模型动态求值；显式 `CRA2_MAX_CONTEXT_TOKENS` 设置时取两者较小值；无元数据回退 env 或 100000；不扣除 `max_output_tokens` 输出预留），`supports_vision` 仅作界面提示（v1 仍拒绝图片/二进制读取），`max_output_tokens` 配置后作为默认 `max_tokens` 上限（连通性探测不继承），供应商拒绝时可留空
+- 模型预设参数为可编辑参考值（来源见 [docs/MODELS.md](docs/MODELS.md)）：`context_window` 作为会话默认上下文预算（按会话当前模型动态求值；显式 `CRA2_MAX_CONTEXT_TOKENS` 设置时取两者较小值；无元数据回退 env 或 100000；不扣除 `max_output_tokens` 输出预留），`supports_vision` 仅作界面提示（v1 仍拒绝图片/二进制读取），`max_output_tokens` 配置后作为默认 `max_tokens` 上限（连通性探测不继承），供应商拒绝时可留空；“从供应商刷新模型”只读取已保存供应商的 `base_url` 与 key 并查询 `/models`（不联网拉取文档/价格），只向草稿追加缺失模型（字符串简写），不会自动删除本地模型或覆写模型参数
 - `cra2 review` 默认静态审查，`--allow-exec` 在无交互环境下弱于 Web 交互审查（需审批动作一律拒绝）
 - 审查意见由大模型生成，仅供参考，不能替代人工评审
 

@@ -187,6 +187,7 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
   - `CRA2_HOME`、`CRA2_MODEL`、`CRA2_BASE_URL`、`CRA2_EXEC_TIMEOUT`（**单位秒**，沿用旧版语义）、`CRA2_MAX_CONTEXT_TOKENS`（显式设置时作为模型上下文预算上限；未设置时由模型 `context_window` 决定，无元数据回退 100000）、`CRA2_PORT`。
 - 命令超时优先级：工具调用 `timeout_ms` > `settings.json` `command.timeoutMs` > `CRA2_EXEC_TIMEOUT × 1000` > 默认 `120000ms`（上限 `600000ms`）。
 - Key 存储：明文 `models.json` 或环境变量二选一；环境变量存储写入 `~/.cra2/env-vars.json` 登记（记录变量名与设置时间，不记录值），卸载/清理只清登记项；写入前覆盖保护（默认不覆盖非本程序所设变量）。CLI 的 OS 持久化实现：Windows 通过 PowerShell `[Environment]::SetEnvironmentVariable(..., 'User')` 写用户环境变量；POSIX 在用户 shell 配置文件（`~/.zshrc`/`~/.bashrc`/`~/.profile`）维护 `# >>> cra2 managed env >>>` 托管块；新开终端生效。配置 API 永不回传 key 明文（仅掩码）。
+- 供应商模型目录（模型发现）：core `listProviderModels(resolved, { fetch?, timeoutMs?, signal? })` 请求 `GET <base_url>/models`（正确拼接 `/models`，兼容 base_url 末尾斜杠与 `/v1` 路径），携带 `Authorization: Bearer <key>`，解析 OpenAI 兼容 `{ data: [{ id }] }`（同时兼容顶层数组与缺字段/非字符串条目，id 去重并确定性排序）；默认 15s 超时与外部 `AbortSignal` 均可中止；上游错误经 `LLMError` 翻译并掩码（`sk-*` 与精确 key 不泄露），不记录/不回显 key。`POST /api/config/provider-models` 只使用已保存配置的 `base_url` 与 key（inline 或环境变量），返回 `{ provider, models: string[] }`。
 - 首次配置（onboarding）：无配置（`models.json` 缺失或 default 无法解析）首次启动时，Web 自动进入引导向导：选择预设供应商 → 粘贴 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型 → 可选连通测试 → 完成并开始使用。`cra2 review` 无配置时打印可操作引导（启动 Web 引导 / `cra2 config import` / 设置 `CRA2_<PROVIDER>_API_KEY` 环境变量）并以退出码 2 结束；旧 `~/.cra/models.json` 可用 `cra2 config import` 或设置页一键导入（只读旧文件，不修改旧目录）。
 
 ### 5.2 模型客户端
@@ -229,7 +230,8 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
 
 - **模型参数元数据（v1 增强）**：每个预设模型可携带 `context_window`、`max_output_tokens`、`supports_tools`、`supports_vision`，供应商预设可携带 `description`、`api_key_url`、`docs_url`；Web 引导页与设置页“预设模型库”展示并允许逐项编辑；字段语义与 ZCode 配置口径对应见 `docs/MODELS.md`。`context_window` 作为会话默认上下文预算（每次按会话当前模型元数据动态求值：显式会话覆盖优先，其次 `min(context_window, 显式 CRA2_MAX_CONTEXT_TOKENS)`，无 `context_window` 时回退显式 env 或 100000；不扣除 `max_output_tokens`）；`supports_*` 仅作展示与参考（`supports_vision=true` 不改变文件工具对图片/二进制的拒绝）；`max_output_tokens` 作为默认 `max_tokens` 上限（§5.2，探测请求不继承）。
 - **Temperature 规则**：默认 `0.2` 仅用于非推理模型；推理/思考模型按供应商能力省略或覆盖该参数，并支持模型对象上的 `temperature?`（显式设置优先）。不得对不支持 `temperature` 的推理模型强塞该字段。
-- **验证要求**：用假 HTTP/`ScriptedChatModel` 检查发送的请求体（`temperature`、`max_tokens`、顶层 `thinking`/`reasoning_effort`/`enable_thinking` 等）与响应 usage 解析；不真实联网。预设与元数据由单测锁定（协议校验、core 预设解析、Web 模型草稿转换/设置页 e2e）。
+- **模型目录刷新**：Web 设置页可对已保存的供应商调用模型目录接口（`POST /api/config/provider-models`），把缺失模型名以字符串简写合并进模型草稿（已有条目保留、不自动删除本地模型、不覆写已有参数），支持一键加入与撤销；失败给出可读且掩码的提示。
+- **验证要求**：用假 HTTP/`ScriptedChatModel` 检查发送的请求体（`temperature`、`max_tokens`、顶层 `thinking`/`reasoning_effort`/`enable_thinking` 等）与响应 usage 解析；不真实联网。预设与元数据由单测锁定（协议校验、core 预设解析、Web 模型草稿转换/设置页 e2e）；另有 9 个内置预设各取代表模型的参数回归测试（断言 `thinking`/`temperature`/`max_tokens`/`context_window` 的解析与请求体）及供应商模型目录拉取的假 HTTP 单测/服务端契约/e2e。
 
 ## 6. 工具系统
 
@@ -603,6 +605,7 @@ interface MemoryEntry {
 | `GET /api/config` | 配置读取（`settings.json`/`models.json` 为真源；key 仅掩码） |
 | `PUT /api/config` | 配置写入：先 Zod 校验再原子写；**API key 永不返回明文**；`api_key` 省略=保持不变，显式 `null`=清除，空字符串=422；校验失败不落盘 |
 | `POST /api/config/test` | 供应商连通自检（probe；`cra2 config test` 复用同一 core probe） |
+| `POST /api/config/provider-models` | 使用已保存 provider 的 `base_url` 与 key 查询 `<base_url>/models`；body `{ provider }` 或 `{ modelRef }`；返回 `{ provider, models: string[] }`（去重排序）。未知 provider/未配置 key 返回 422；上游 401/5xx/超时/畸形响应返回 502 可读错误 envelope（消息掩码，不回显 key） |
 | `GET/POST /api/workspaces` | 列/添加工作区（添加校验目录存在） |
 | `GET/POST /api/sessions` | 会话列表/新建 |
 | `GET/PATCH/DELETE /api/sessions/:id` | 查看；`PATCH` 接受 `{title?, modelRef?, permissionMode?, archived?}`（模型切换保留历史、发 `session.model_changed`、按目标模型 `context_window` 动态重估预算；权限切换发 `permission.mode_changed`；归档时触发一次会话摘要记忆提取，见 §9.3）；删除 |
@@ -705,7 +708,7 @@ interface EphemeralEvent<T = unknown> {
 - 审查页：输入路径/粘贴代码/选目录；默认静态审查（可显式开启执行）；结果显示为按文件/严重级别过滤的 findings 列表；查看同一结构化结果的 Markdown/JSON 导出；一键进入修复会话。
 - 文件页：树浏览 + 只读查看（含编码/行号提示）+ 变更对比。
 - 记忆页：项目/用户记忆分组，默认选中第一个工作区（`scope=all` + 该项目 `projectId`，同时展示用户记忆与项目记忆；可切换工作区，清空项目筛选时仅显示用户记忆）；搜索（FTS5）、查看来源/证据/有效期/状态、编辑/删除/新增；隔离候选（quarantined）高亮待确认；页头说明 SQLite+FTS5 真源与 Markdown 只读镜像，搜索结果显示检索模式（FTS/LIKE）、命中数、token 与省略数（v1 未提供镜像状态查询）。
-- 设置：供应商预设模型库（一键添加/重置预设供应商与其经典模型参数）、结构化模型编辑器（模型名称、思考挡位 selected/levels、temperature、上下文窗口、最大输出、工具/图像能力；可增删模型）、供应商/模型/思考挡位、key 存储（明文/环境变量，key 仅掩码）、默认权限、上下文阈值、命令超时、数据目录说明、导入旧 `~/.cra` 配置；写入前校验并提示结果。设置保存按与初始快照的差异生成稀疏 patch，仅写入显式改动字段——不会把 schema 默认 `command.timeoutMs` 等落盘，从而保持 `CRA2_EXEC_TIMEOUT` 等环境变量回退有效。
+- 设置：供应商预设模型库（一键添加/重置预设供应商与其经典模型参数）、结构化模型编辑器（模型名称、思考挡位 selected/levels、temperature、上下文窗口、最大输出、工具/图像能力；可增删模型；通过刷新合并/手动新增的模型与未编辑的旧版字符串条目以字符串简写保存并继承同名预设提示，编辑任一参数后转为显式对象并保留已继承的预设字段）、“从供应商刷新模型”（对已保存供应商查询 `/models`，仅把缺失模型以字符串简写合并进草稿，可一键加入/撤销，不删除本地模型/不覆写参数，失败显示可读提示）、供应商/模型/思考挡位、key 存储（明文/环境变量，key 仅掩码）、默认权限、上下文阈值、命令超时、数据目录说明、导入旧 `~/.cra` 配置；写入前校验并提示结果。设置保存按与初始快照的差异生成稀疏 patch，仅写入显式改动字段——不会把 schema 默认 `command.timeoutMs` 等落盘，从而保持 `CRA2_EXEC_TIMEOUT` 等环境变量回退有效。
 - 用量：会话/运行 token、缓存命中率、调用次数、耗时、逐调用指纹与 epoch；按模型拆分。
 - 帮助（原 `/help`）：快捷键、工具清单、权限模式与审批说明、会话/导出/撤销操作。
 - 视觉：简洁的桌面工具风格（侧栏 + 内容区），浅/深色至少可用一套；中文界面；响应式最小 1280×800。
@@ -749,7 +752,8 @@ interface EphemeralEvent<T = unknown> {
 - **工具与存储专项**：apply_patch 预校验全成全败、提交中途失败回滚、journal 启动恢复；edit_file v1 归一化行映射/多匹配/`replace_all`/NFKC 反例；write/edit/apply_patch 快照与按 turn 恢复；SQLite WAL/迁移/单写者 seq 与 `UNIQUE(session_id, seq)`；settings.json 校验/原子写/备份；FTS5 trigram 中文与 LIKE 回退（短查询）。
 - **上下文与记忆专项**：注入消息按字面持久化（seq/kind/epoch/covers_seq）、压缩新 epoch 不编辑旧行、仅用存字节重建、undo 触发 `cache.prefix_changed`、指纹/缓存统计；pinned 1.5k 预算截断、recall top 8/2k 上限、隔离候选不注入、软删除过滤、Memory 镜像重建。
 - **审查与 CLI 专项**：单一 `ReviewResult` 渲染 md/json、校验重试一次、`--per-file`、默认静态/`--allow-exec`、headless 审批 DENY、审查根与 POSIX 相对化、无配置退出 2；`cra2 uninstall` 默认确认值/运行服务拒绝/只清登记变量（临时目录测试）。
-- **API/SSE 专项**：durable seq 事务与唯一约束、`Last-Event-ID` 只重放 durable、ephemeral 无 seq；`clientMessageId` 幂等与 409、审批已处理 409、`PUT /api/config` key 语义、`PATCH /api/sessions/:id` 模型切换；onboarding bootstrap 标记。
+- **API/SSE 专项**：durable seq 事务与唯一约束、`Last-Event-ID` 只重放 durable、ephemeral 无 seq；`clientMessageId` 幂等与 409、审批已处理 409、`PUT /api/config` key 语义、`PATCH /api/sessions/:id` 模型切换；onboarding bootstrap 标记；`POST /api/config/provider-models` 契约（模型目录查询、未知 provider/无 key/上游失败 envelope 与掩码）。
+- **模型目录与预设回归专项**：`listProviderModels` 假 HTTP（成功/401/5xx/超时/取消/畸形响应/密钥掩码，无真实网络）；9 个内置预设各取代表模型断言 `thinking`/`temperature`/`max_tokens`/`context_window` 的解析与请求体。
 - **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、审查页、设置、会话导出；Windows 可运行。
 - **评测（eval）**：`cra2 eval` 读取 `eval/cases/*.json`（严格校验的声明式用例：任务、内联输入文件、脚本化模型响应、预期断言：JSON 结构、文件变更、findings 命中；trace 检查：工具调用约束、模型调用上限/无重复循环、审批请求/允许/拒绝与 headless 自动拒绝、max_rounds 收尾前缀事件与收尾调用禁用工具、关键提示消息内容、模型调用内容、逐文件独立会话数；契约：ReviewResult 严格 schema 与单一结果渲染、durable 事件 envelope/payload schema、tool.started/completed 一一配对；成本/缓存：tokens、cached tokens（未知不写 0）、cacheHitRate、耗时）；用真实 core + 确定性脚本化假模型执行，评测框架不发起网络请求（用例为可信配置，review 输入路径限制在临时工作区内；`request.allowExec` 仅用于 review 用例（默认 false），开启后按 `permissionMode`/headless 规则在临时工作区执行命令；agent 用例使用完整工具集（不读取 `allowExec`），命令受 `permissionMode`/`headless`/`approvalPolicy` 约束，cwd 限定临时工作区）；每用例默认 30s 超时中止；输出 JSON/Markdown 报告，失败用例退出码 1，用例文件/参数/重复 id 错误退出码 2；LLM Rubric 仅作可选非 CI 工具（v1 未接入）。
 - 质量门禁：`pnpm -r typecheck`、`pnpm -r lint`、`pnpm -r test` 全绿；禁止空测试集；提交前自测。
@@ -829,6 +833,10 @@ interface CoreRuntime {
   llm: {
     createModel(resolved: ResolvedModel): ChatModelPort;  // 自有接口，不暴露 LangChain 类型
     probe(resolved: ResolvedModel): Promise<ProbeResult>;
+    listProviderModels(
+      resolved: ResolvedModel,
+      options?: { timeoutMs?: number; signal?: AbortSignal },
+    ): Promise<string[]>;                     // GET <base_url>/models；错误为掩码后的 LLMError
   };
   tools: {
     registry: ToolRegistry;
