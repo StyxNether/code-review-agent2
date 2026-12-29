@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -9,18 +9,52 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   page,
 }) => {
   const workspace = mkdtempSync(path.join(tmpdir(), 'cra2-e2e-ws-'));
+  mkdirSync(path.join(workspace, 'src'), { recursive: true });
   writeFileSync(path.join(workspace, 'buggy.py'), 'def divide(a, b):\n    return a / b\n');
+  writeFileSync(path.join(workspace, 'src', 'nested.py'), 'def nested():\n    return 1\n');
+  writeFileSync(
+    path.join(workspace, 'longfile.py'),
+    Array.from({ length: 80 }, (_, index) => `line ${String(index + 1)}`).join('\n') + '\n',
+  );
+  writeFileSync(
+    path.join(workspace, 'bigfile.py'),
+    Array.from({ length: 2100 }, (_, index) => `line ${String(index + 1)}`).join('\n') + '\n',
+  );
+  writeFileSync(path.join(workspace, '.env'), 'DEMO_SETTING=not-a-real-secret\n');
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
   const expectedResourceErrors: string[] = [];
+  const expectedFailedResponses: string[] = [];
+  const unexpectedFailedResponses: string[] = [];
   const dialogs: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(String(error)));
+  page.on('response', (response) => {
+    if (response.status() < 400) {
+      return;
+    }
+    const url = new URL(response.url());
+    const pathParam = url.searchParams.get('path') ?? '';
+    const label =
+      response.status() === 502 && url.pathname === '/api/config/provider-models'
+        ? 'provider-models 502'
+        : response.status() === 404 && url.pathname === '/api/files/content' && pathParam === 'missing-file.py'
+          ? 'missing-file 404'
+          : response.status() === 403 && url.pathname === '/api/files/content' && pathParam === '.env'
+            ? 'credential-file 403'
+            : null;
+    if (label === null) {
+      unexpectedFailedResponses.push(`${String(response.status())} ${url.pathname}?path=${pathParam}`);
+    } else {
+      expectedFailedResponses.push(label);
+    }
+  });
   page.on('console', (message) => {
     if (message.type() === 'error') {
       const text = message.text();
-      // The provider-directory failure check intentionally triggers one 502;
-      // Chrome logs it as a resource error while the UI shows the envelope.
-      if (text === 'Failed to load resource: the server responded with a status of 502 (Bad Gateway)') {
+      // Intentional negative checks: provider-directory 502, missing-file 404
+      // and credential-path 403. Chrome logs them as resource errors while the
+      // UI renders the readable API envelope.
+      if (/^Failed to load resource: the server responded with a status of (502 \(Bad Gateway\)|404 \(Not Found\)|403 \(Forbidden\))$/.test(text)) {
         expectedResourceErrors.push(text);
       } else {
         consoleErrors.push(text);
@@ -142,6 +176,69 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   ]);
   expect(download.suggestedFilename()).toMatch(/\.md$/);
 
+  // --- Clickable file links from chat inline code ---
+  await page.getByLabel('消息输入').fill('file-link-test');
+  await page.getByTestId('send-button').click();
+  await expect(page.getByTestId('message-assistant').last()).toContainText('文件链接测试');
+  await expect(page.getByTestId('message-streaming')).toHaveCount(0);
+  const linkMessage = page.getByTestId('message-assistant').last();
+  const chatFileLinks = linkMessage.getByTestId('file-link');
+  await expect(chatFileLinks).toHaveCount(5);
+  for (const plain of ['not-a-path', 'console.log', 'Math.max']) {
+    await expect(linkMessage.locator('code', { hasText: plain })).toHaveCount(1);
+    await expect(linkMessage.getByTestId('file-link').filter({ hasText: plain })).toHaveCount(0);
+  }
+  await expect(chatFileLinks.nth(0)).toHaveAttribute('data-file-path', 'longfile.py');
+  await expect(chatFileLinks.nth(0)).toHaveAttribute('data-line', '60');
+  await expect(chatFileLinks.nth(0)).toHaveAttribute('data-end-line', '62');
+  await expect(chatFileLinks.nth(0)).toHaveAttribute('aria-label', '在文件页打开 longfile.py 第 60-62 行');
+  await chatFileLinks.nth(0).click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByLabel('文件路径')).toHaveValue('longfile.py');
+  const linkedFileContent = page.getByTestId('file-content');
+  await expect(linkedFileContent).toContainText('line 60');
+  await expect(linkedFileContent.locator('.file-line-highlight')).toHaveCount(3);
+  await expect(linkedFileContent.locator('.file-line-highlight[data-line-number="60"]')).toContainText('line 60');
+  await expect(linkedFileContent.locator('.file-line-highlight[data-line-number="60"]')).toBeInViewport();
+
+  await page.getByRole('button', { name: '对话', exact: true }).click();
+  const reloadedLinkMessage = page.getByTestId('message-assistant').filter({ hasText: '文件链接测试' }).last();
+  await expect(reloadedLinkMessage).toBeVisible();
+  await reloadedLinkMessage.getByTestId('file-link').filter({ hasText: 'buggy.py:2' }).click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByLabel('文件路径')).toHaveValue('buggy.py');
+  const singleLineContent = page.getByTestId('file-content');
+  await expect(singleLineContent).toContainText('return a / b');
+  await expect(singleLineContent.locator('.file-line-highlight')).toHaveCount(1);
+  await expect(singleLineContent.locator('.file-line-highlight[data-line-number="2"]')).toContainText('return a / b');
+
+  await page.getByRole('button', { name: '对话', exact: true }).click();
+  const bigFileLinkMessage = page.getByTestId('message-assistant').filter({ hasText: '文件链接测试' }).last();
+  await expect(bigFileLinkMessage).toBeVisible();
+  await bigFileLinkMessage.getByTestId('file-link').filter({ hasText: 'bigfile.py:2050-2052' }).click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByLabel('文件路径')).toHaveValue('bigfile.py');
+  const bigFileContent = page.getByTestId('file-content');
+  await expect(bigFileContent).toContainText('显示 2050-2100 行');
+  await expect(bigFileContent.locator('.file-line-highlight')).toHaveCount(3);
+  await expect(bigFileContent.locator('.file-line-highlight[data-line-number="2050"]')).toContainText('line 2050');
+  await expect(bigFileContent.locator('.file-line-highlight[data-line-number="2052"]')).toContainText('line 2052');
+
+  await page.getByRole('button', { name: '对话', exact: true }).click();
+  const missingLinkMessage = page.getByTestId('message-assistant').filter({ hasText: '文件链接测试' }).last();
+  await expect(missingLinkMessage).toBeVisible();
+  await missingLinkMessage.getByTestId('file-link').filter({ hasText: 'missing-file.py:3' }).click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByTestId('file-error')).toContainText('文件不存在：missing-file.py');
+  await expect(page.getByTestId('file-content')).toHaveCount(0);
+
+  await page.getByRole('button', { name: '对话', exact: true }).click();
+  const credentialLinkMessage = page.getByTestId('message-assistant').filter({ hasText: '文件链接测试' }).last();
+  await expect(credentialLinkMessage).toBeVisible();
+  await credentialLinkMessage.getByTestId('file-link').filter({ hasText: '.env:1' }).click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByTestId('file-error')).toContainText('凭证类路径不能在文件面板直接读取');
+
   // --- Review page ---
   await page.getByRole('button', { name: '代码审查', exact: true }).click();
   await expect(page.getByTestId('review-page')).toBeVisible();
@@ -172,6 +269,35 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   });
   expect(latestReview?.target.kind).toBe('project');
   expect(latestReview?.target.root.toLowerCase()).toBe(realpathSync(workspace).toLowerCase());
+  // Clicking a finding location opens the matching workspace file and highlights the range.
+  await page.getByTestId('finding').first().getByTestId('file-link').click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByLabel('文件路径')).toHaveValue('buggy.py');
+  const reviewFileContent = page.getByTestId('file-content');
+  await expect(reviewFileContent).toContainText('def divide(a, b):');
+  await expect(reviewFileContent.locator('.file-line-highlight')).toHaveCount(2);
+  await expect(reviewFileContent.locator('.file-line-highlight[data-line-number="1"]')).toBeVisible();
+  await expect(reviewFileContent.locator('.file-line-highlight[data-line-number="2"]')).toBeVisible();
+
+  // A review rooted at a subdirectory creates a separate workspace record; its
+  // findings must still resolve after the workspace list refresh.
+  await page.getByRole('button', { name: '代码审查', exact: true }).click();
+  await expect(page.getByTestId('review-page')).toBeVisible();
+  await page.getByLabel('审查路径').fill('src/nested.py');
+  await page.getByTestId('review-run').click();
+  await expect(page.getByTestId('review-result')).toBeVisible();
+  await expect(page.getByTestId('review-result')).toContainText('nested.py');
+  const nestedFinding = page.getByTestId('finding').first();
+  await expect(nestedFinding).toContainText('嵌套文件除零风险');
+  await expect(nestedFinding.getByTestId('file-link')).toHaveAttribute('data-file-path', 'nested.py');
+  await expect(nestedFinding.getByTestId('file-link')).toHaveAttribute('data-line', '1');
+  await nestedFinding.getByTestId('file-link').click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByLabel('文件路径')).toHaveValue('nested.py');
+  const nestedFileContent = page.getByTestId('file-content');
+  await expect(nestedFileContent).toContainText('def nested():');
+  await expect(nestedFileContent.locator('.file-line-highlight')).toHaveCount(1);
+  await expect(nestedFileContent.locator('.file-line-highlight[data-line-number="1"]')).toContainText('def nested():');
 
   // --- Memory page ---
   const workspaceId = await page.evaluate(async () => {
@@ -358,7 +484,13 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
 
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
-  expect(expectedResourceErrors).toHaveLength(1);
+  expect(expectedResourceErrors).toHaveLength(3);
+  expect(unexpectedFailedResponses).toEqual([]);
+  expect([...expectedFailedResponses].sort()).toEqual([
+    'credential-file 403',
+    'missing-file 404',
+    'provider-models 502',
+  ]);
 });
 
 test('denying an approval reports the reason back to the model without writing files', async ({
@@ -429,4 +561,110 @@ test('CSP headers and no inline scripts', async ({ page }) => {
   expect(headers['x-content-type-options']).toBe('nosniff');
   expect(headers['x-frame-options']).toBe('DENY');
   expect(await page.locator('script:not([src])').count()).toBe(0);
+});
+
+test('file links show a readable prompt when no workspace is available', async ({ page }) => {
+  const sessionId = 'file-link-demo-session';
+  const now = '2026-12-30T00:00:00.000Z';
+  const session = {
+    id: sessionId,
+    workspaceId: 'virtual-workspace',
+    title: '文件链接演示',
+    modelRef: 'Fixture/demo',
+    permissionMode: 'auto',
+    status: 'idle',
+    createdAt: now,
+    updatedAt: now,
+    archived: false,
+    contextEpoch: 0,
+  };
+  const detail = {
+    session,
+    workspace: {
+      id: 'virtual-workspace',
+      path: '/virtual/workspace',
+      pathReal: '/virtual/workspace',
+      name: 'virtual',
+      createdAt: now,
+    },
+    messages: [
+      {
+        id: 'msg-link',
+        sessionId,
+        seq: 1,
+        role: 'assistant',
+        kind: 'assistant',
+        content: '请查看 `a.py:1`。',
+        internal: false,
+        epoch: 0,
+        createdAt: now,
+      },
+    ],
+    turns: [],
+    runs: [],
+    usage: {},
+    callUsage: [],
+    snapshots: [],
+    pendingApprovals: [],
+    reviews: [],
+    changes: [],
+    maxContextTokens: 100000,
+  };
+  const bootstrap = {
+    needsOnboarding: false,
+    config: {
+      settings: {
+        permissionMode: 'auto',
+        rounds: { default: 10, limit: 50 },
+        memory: { enabled: true },
+        compaction: { threshold: 0.8 },
+        command: { timeoutMs: 120000 },
+      },
+      models: null,
+      needs_onboarding: false,
+      data_dir: '/virtual/cra2',
+      config_errors: [],
+    },
+    presets: [],
+    workspaces: [],
+    sessions: [session],
+    defaultPermissionMode: 'auto',
+    memoryEnabled: true,
+    environment: { platform: 'linux', os: 'linux', node: '24', cwd: '/virtual/workspace' },
+  };
+  await page.route('**/api/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/bootstrap') {
+      await route.fulfill({ json: bootstrap });
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}`) {
+      await route.fulfill({ json: detail });
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}/events`) {
+      await route.fulfill({ json: { events: [], latestSeq: 0 } });
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}/stream`) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: ': ok\n\n',
+      });
+      return;
+    }
+    if (url.pathname === '/api/approvals') {
+      await route.fulfill({ json: { approvals: [] } });
+      return;
+    }
+    await route.continue();
+  });
+  await page.goto(`/?token=${TOKEN}`);
+  await expect(page.getByTestId('chat-view')).toBeVisible();
+  const linkMessage = page.getByTestId('message-assistant').filter({ hasText: '请查看' }).last();
+  await expect(linkMessage).toBeVisible();
+  await linkMessage.getByTestId('file-link').click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByTestId('files-page').locator('.alert.error')).toContainText('尚未添加工作区');
 });

@@ -2,7 +2,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { FileLinkTarget } from '../src/file-links';
 import { Markdown } from '../src/components/Markdown';
 
 const srcRoot = fileURLToPath(new URL('../src', import.meta.url));
@@ -20,8 +21,10 @@ function collectSourceFiles(dir: string): string[] {
   return files;
 }
 
-function renderMarkdown(content: string): string {
-  return renderToStaticMarkup(<Markdown content={content} />);
+function renderMarkdown(content: string, onFileLink?: (target: FileLinkTarget) => void): string {
+  return renderToStaticMarkup(
+    <Markdown content={content} {...(onFileLink !== undefined ? { onFileLink } : {})} />,
+  );
 }
 
 function decodeText(html: string): string {
@@ -254,6 +257,79 @@ describe('Markdown syntax highlighting', () => {
     expect(lines[4]).toContain('hljs-string');
     expect(lines[5]).toContain('aria-hidden="true">6<');
     expect(lines[5]).toContain('hljs-keyword');
+  });
+});
+
+describe('Markdown file links', () => {
+  it('renders path-like inline code as clickable file links with data attributes', () => {
+    const handler = vi.fn();
+    const html = renderMarkdown(
+      [
+        '查看 `src/index.ts`、`src/index.ts:12`、`src/index.ts:12-20`。',
+        '',
+        '普通文本 `foo`、`some text` 不建链。',
+      ].join('\n'),
+      handler,
+    );
+    expect(html.match(/data-testid="file-link"/g) ?? []).toHaveLength(3);
+    expect(html).toContain('type="button"');
+    expect(html).toContain('class="file-link"');
+    expect(html).toContain('data-link-source="chat"');
+    expect(html).toContain('data-file-path="src/index.ts"');
+    expect(html).toContain('data-line="12"');
+    expect(html).toContain('data-end-line="20"');
+    expect(html).toContain('aria-label="在文件页打开 src/index.ts 第 12-20 行"');
+    expect(html).toContain('<code>src/index.ts:12-20</code>');
+    expect(html).not.toContain('href=');
+    // Non-path inline code stays plain; the valid links are the only buttons.
+    expect(html).toContain('<code>foo</code>');
+    expect(html).toContain('<code>some text</code>');
+  });
+
+  it('does not link absolute, drive, traversal, URL or dangerous inline text', () => {
+    const handler = vi.fn();
+    const dangerous = [
+      '/etc/passwd',
+      'C:/Users/demo/secret.ts',
+      '../outside.ts',
+      'src/../../outside.ts',
+      'https://example.com/a.ts',
+      'javascript:alert(1)',
+      'data:text/html,<script>1</script>',
+    ];
+    const html = renderMarkdown(
+      dangerous.map((value) => `\`${value}\``).join(' ') + ' [x](javascript:alert(1))',
+      handler,
+    );
+    expect(html).not.toContain('data-testid="file-link"');
+    expect(html).not.toContain('href="javascript:');
+    expect(html).not.toContain('<script');
+  });
+
+  it('renders path-like inline code as a link even without a callback and keeps fenced blocks plain', () => {
+    const withoutHandler = renderMarkdown('`src/index.ts:12`');
+    expect(withoutHandler).toContain('data-testid="file-link"');
+    expect(withoutHandler).toContain('data-file-path="src/index.ts"');
+    expect(withoutHandler).toContain('data-line="12"');
+
+    const handler = vi.fn();
+    const fenced = renderMarkdown(['```', 'src/index.ts:12', '```'].join('\n'), handler);
+    expect(fenced).not.toContain('data-testid="file-link"');
+    expect(fenced).toContain('code-block');
+    expect(decodeText(fenced)).toContain('src/index.ts:12');
+  });
+
+  it('keeps inline code inside links as plain code instead of nesting buttons in anchors', () => {
+    const handler = vi.fn();
+    const html = renderMarkdown('打开 [`src/app.ts`](https://example.com/docs) 与 `src/app.ts:1`', handler);
+    const anchor = /<a [^>]*>.*?<\/a>/.exec(html)?.[0] ?? '';
+    expect(anchor).toContain('href="https://example.com/docs"');
+    expect(anchor).toContain('<code>src/app.ts</code>');
+    expect(anchor).not.toContain('<button');
+    expect(anchor).not.toContain('data-testid="file-link"');
+    expect(html.match(/data-testid="file-link"/g) ?? []).toHaveLength(1);
+    expect(html).toContain('data-file-path="src/app.ts"');
+    expect(html).toContain('data-line="1"');
   });
 });
 

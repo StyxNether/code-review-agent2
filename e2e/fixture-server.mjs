@@ -25,6 +25,24 @@ const REVIEW_RESULT = {
   summary: '发现 1 个严重问题',
 };
 
+const REVIEW_RESULT_NESTED = {
+  files: [
+    {
+      file: 'nested.py',
+      findings: [
+        {
+          severity: '严重',
+          location: 'nested.py:1',
+          issue: '嵌套文件除零风险',
+          suggestion: '检查分母后再相除',
+        },
+      ],
+      summary: '存在除零风险',
+    },
+  ],
+  summary: '发现 1 个严重问题',
+};
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -58,7 +76,13 @@ function createFakeModel() {
       (message) => message.role === 'system' && message.content.includes('代码审查助手'),
     );
     if (isReview) {
-      const text = JSON.stringify(REVIEW_RESULT);
+      // Inline reviews of a nested file use the directory as review root, so the
+      // found location is relative to that root.
+      const nested = messages.some(
+        (message) =>
+          message.role === 'user' && message.content.includes('file 字段必须是：nested.py'),
+      );
+      const text = JSON.stringify(nested ? REVIEW_RESULT_NESTED : REVIEW_RESULT);
       return { kind: 'review', text };
     }
     const userIndex = lastRealUserIndex(messages);
@@ -95,6 +119,16 @@ function createFakeModel() {
           '```unknownlang',
           'plain <script>window.__xss = 4</script>',
           '```',
+        ].join('\n'),
+      };
+    }
+    if (userText.includes('file-link-test')) {
+      return {
+        kind: 'text',
+        text: [
+          '**文件链接测试**',
+          '',
+          '查看 `longfile.py:60-62`、`buggy.py:2`、`bigfile.py:2050-2052`、`missing-file.py:3` 与 `.env:1`；普通文本 `not-a-path`、`console.log`、`Math.max` 不应成为链接。',
         ].join('\n'),
       };
     }
