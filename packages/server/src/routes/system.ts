@@ -8,14 +8,22 @@ import {
   ConfigWriteRequestSchema,
   EnvKeyWriteRequestSchema,
   OnboardingRequestSchema,
+  ProviderModelsRequestSchema,
   WorkspaceCreateRequestSchema,
   type BootstrapResponse,
   type ConfigSnapshot,
   type FileContentResponse,
   type FileTreeResponse,
+  type ProviderModelsResponse,
   type UsageResponse,
 } from '@cra2/protocol';
-import { createWorkspace, listDir, readFile } from '@cra2/core';
+import {
+  ENV_FALLBACK_PROVIDER_NAME,
+  LLMError,
+  createWorkspace,
+  listDir,
+  readFile,
+} from '@cra2/core';
 import type { ServerContext } from '../context.js';
 import { ApiError } from '../errors.js';
 import {
@@ -61,6 +69,22 @@ function mapFileToolError(content: string): ApiError {
     return new ApiError(422, 'invalid_path', message);
   }
   return new ApiError(422, 'file_error', message);
+}
+
+/** Upstream provider-directory failures keep the LLM layer's masked message. */
+function mapProviderModelsError(error: LLMError): ApiError {
+  switch (error.code) {
+    case 'config':
+      return new ApiError(422, 'provider_config_error', error.message);
+    case 'timeout':
+      return new ApiError(502, 'provider_timeout', error.message);
+    case 'auth':
+      return new ApiError(502, 'provider_auth', error.message);
+    case 'network':
+      return new ApiError(502, 'provider_network', error.message);
+    default:
+      return new ApiError(502, 'provider_error', error.message);
+  }
 }
 
 /** Health, auth, bootstrap, config, onboarding, workspaces, files and usage. */
@@ -132,6 +156,48 @@ export function registerSystemRoutes(app: Hono, ctx: ServerContext): void {
     }
     const result = await (ctx.options.probe !== undefined ? ctx.options.probe(resolved) : ctx.core.llm.probe(resolved));
     return c.json(result);
+  });
+
+  app.post('/api/config/provider-models', async (c: Context) => {
+    const raw = await readJsonBody(c);
+    const body = parseWith(ProviderModelsRequestSchema, raw, '模型目录请求参数不正确');
+    // Resolve the saved provider connection (base_url + inline/env key) only;
+    // no client-supplied URLs or keys are accepted by this endpoint.
+    const modelRef = body.modelRef;
+    const providerName =
+      modelRef !== undefined ? modelRef.slice(0, modelRef.indexOf('/')) : body.provider;
+    if (providerName === undefined) {
+      throw new ApiError(422, 'validation_error', '至少提供 provider 或 modelRef 之一');
+    }
+    // `Environment/<model>` refs come from the env-fallback path (no models.json);
+    // resolve them by model name so the modelRef contract works there too.
+    const resolved =
+      modelRef !== undefined && providerName === ENV_FALLBACK_PROVIDER_NAME
+        ? ctx.config.resolveModel({ model: modelRef.slice(modelRef.indexOf('/') + 1) })
+        : ctx.config.resolveModel({ provider: providerName });
+    if (resolved === null) {
+      // resolveModel only returns null in the env-fallback path when no key is set.
+      throw new ApiError(
+        422,
+        'missing_key',
+        `供应商「${providerName}」未配置 API key：请在供应商配置中补充，或设置对应环境变量。`,
+      );
+    }
+    try {
+      const models = await ctx.core.llm.listProviderModels(resolved, {
+        signal: c.req.raw.signal,
+      });
+      const response: ProviderModelsResponse = {
+        provider: resolved.provider ?? providerName,
+        models,
+      };
+      return c.json(response);
+    } catch (error) {
+      if (error instanceof LLMError) {
+        throw mapProviderModelsError(error);
+      }
+      throw error;
+    }
   });
 
   app.post('/api/onboarding', async (c: Context) => {

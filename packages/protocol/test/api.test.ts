@@ -6,6 +6,8 @@ import {
   ErrorEnvelopeSchema,
   MemoryCreateRequestSchema,
   MemoryPatchRequestSchema,
+  ProviderModelsRequestSchema,
+  ProviderModelsResponseSchema,
   ReviewCreateRequestSchema,
   SendMessageRequestSchema,
   SessionPatchRequestSchema,
@@ -52,6 +54,37 @@ describe('api schemas', () => {
       'DeepSeek/deepseek-flash',
     );
     expect(ConfigTestRequestSchema.safeParse({ unknown: true }).success).toBe(false);
+  });
+
+  it('validates provider model directory requests and responses', () => {
+    expect(ProviderModelsRequestSchema.parse({ provider: ' DeepSeek ' }).provider).toBe('DeepSeek');
+    expect(
+      ProviderModelsRequestSchema.parse({ modelRef: 'DeepSeek/deepseek-flash' }).modelRef,
+    ).toBe('DeepSeek/deepseek-flash');
+    expect(ProviderModelsRequestSchema.safeParse({}).success).toBe(false);
+    expect(ProviderModelsRequestSchema.safeParse({ provider: 'a/b' }).success).toBe(false);
+    expect(ProviderModelsRequestSchema.safeParse({ provider: '   ' }).success).toBe(false);
+    expect(ProviderModelsRequestSchema.safeParse({ modelRef: 'no-slash' }).success).toBe(false);
+    expect(ProviderModelsRequestSchema.safeParse({ modelRef: 'P/' }).success).toBe(false);
+    expect(ProviderModelsRequestSchema.safeParse({ provider: 'DeepSeek', extra: 1 }).success).toBe(
+      false,
+    );
+    expect(
+      ProviderModelsRequestSchema.safeParse({
+        provider: 'DeepSeek',
+        modelRef: 'DeepSeek/deepseek-flash',
+      }).success,
+    ).toBe(false);
+
+    const response = ProviderModelsResponseSchema.parse({
+      provider: 'DeepSeek',
+      models: ['deepseek-flash', 'deepseek-v4-pro'],
+    });
+    expect(response.models).toHaveLength(2);
+    expect(ProviderModelsResponseSchema.safeParse({ provider: 'DeepSeek', models: [''] }).success).toBe(
+      false,
+    );
+    expect(ProviderModelsResponseSchema.safeParse({ provider: 'DeepSeek' }).success).toBe(false);
   });
 
   it('rejects conflicting review inputs', () => {

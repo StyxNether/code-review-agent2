@@ -117,6 +117,41 @@ export const ConfigTestRequestSchema = z.strictObject({
 });
 export type ConfigTestRequest = z.infer<typeof ConfigTestRequestSchema>;
 
+/** Query a saved provider's OpenAI-compatible `/models` directory. */
+export const ProviderModelsRequestSchema = z
+  .strictObject({
+    provider: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((name) => !name.includes('/'), { message: 'provider name must not contain "/"' })
+      .optional(),
+    modelRef: z
+      .string()
+      .trim()
+      .min(1)
+      .refine(
+        (value) => {
+          const slash = value.indexOf('/');
+          return slash > 0 && slash < value.length - 1;
+        },
+        { message: 'modelRef must use the "Provider/model" format' },
+      )
+      .optional(),
+  })
+  .refine(
+    (request) =>
+      (request.provider !== undefined) !== (request.modelRef !== undefined),
+    { message: 'provider 与 modelRef 必须且只能提供其中一个' },
+  );
+export type ProviderModelsRequest = z.infer<typeof ProviderModelsRequestSchema>;
+
+export const ProviderModelsResponseSchema = z.strictObject({
+  provider: z.string().min(1),
+  models: z.array(z.string().min(1)),
+});
+export type ProviderModelsResponse = z.infer<typeof ProviderModelsResponseSchema>;
+
 /** Store a provider API key in an environment variable (registered in env-vars.json). */
 export const EnvKeyWriteRequestSchema = z.strictObject({
   provider: z

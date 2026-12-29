@@ -15,6 +15,7 @@ import {
   MemoryListResponseSchema,
   MemorySearchResponseSchema,
   MemoryUpdateResponseSchema,
+  ProviderModelsResponseSchema,
   ReviewCreateResponseSchema,
   ReviewListResponseSchema,
   ReviewResponseSchema,
@@ -76,13 +77,30 @@ describe('response schema conformance', () => {
       { kind: 'text', text: '示例回答。' },
       { kind: 'text', text: REVIEW_JSON },
     ]);
-    const t = await createTestServer({ model });
+    const t = await createTestServer({
+      model,
+      extraOptions: {
+        fetch: (async () =>
+          new Response(JSON.stringify({ data: [{ id: 'mock-model' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })) as typeof fetch,
+      },
+    });
     try {
       await writeValidModels(t.server);
       writeFileSync(path.join(t.workspaceDir, 'sample.txt'), 'sample line\n');
 
       BootstrapResponseSchema.parse(await jsonOf(await api(t.server, '/api/bootstrap')));
       ConfigSnapshotSchema.parse(await jsonOf(await api(t.server, '/api/config')));
+      ProviderModelsResponseSchema.parse(
+        await jsonOf(
+          await api(t.server, '/api/config/provider-models', {
+            method: 'POST',
+            json: { modelRef: 'Test/mock-model' },
+          }),
+        ),
+      );
 
       const workspaceResponse = WorkspaceResponseSchema.parse(
         await jsonOf(await api(t.server, '/api/workspaces', { method: 'POST', json: { path: t.workspaceDir } })),

@@ -18,7 +18,7 @@ export interface ServerOptions {
   /** Injected environment; defaults to `process.env` at the server composition boundary. */
   env?: Record<string, string | undefined>;
   clock?: () => Date;
-  /** Injected fetch passed to the LLM layer (fake HTTP in tests). */
+  /** Injected fetch passed to the LLM layer and provider model-directory lookup (fake HTTP in tests). */
   fetch?: typeof fetch;
   /** Injectable chat model port/factory used by tests and the Playwright fixture. */
   llm?: ChatModelPort | ((session: SessionRecord) => ChatModelPort);
