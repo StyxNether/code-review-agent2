@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   LLMError,
+  buildRequest,
+  compactHistory,
   createContextManager,
   createCore,
   createMemoryService,
@@ -11,9 +13,13 @@ import {
   createSessionAgent,
   createStorage,
   createTaskRuntime,
+  fingerprint,
+  openStorageDatabase,
   type AgentEvent,
+  type ContextBuilder,
   type SessionAgent,
   type SessionAgentDiagnostic,
+  type SqliteStorageFactory,
   type ToolDef,
 } from '../src/index.js';
 import { makeTempDir, makeWorkspace, ScriptedChatModel, writeText } from './helpers.js';
@@ -786,17 +792,12 @@ describe('session agent runtime', () => {
         ),
       ).toBe(true);
 
-      // Early failure paths (missing workspace) still persist a tool reply.
-      const noWsModel = new ScriptedChatModel([
-        {
-          content: '',
-          toolCalls: [{ id: 'echo_ns', name: 'echo', arguments: { text: 'hi' } }],
-        },
-        { content: 'after missing workspace' },
-      ]);
+      // Missing workspace with tools fails fast before the first model call.
+      const noWsModel = new ScriptedChatModel([{ content: 'must not be called' }]);
       const noWsEvents: Array<{ type: string; data: unknown }> = [];
       const noWsRuntime = createTaskRuntime({
         llm: noWsModel,
+        tools: [echoTool],
         permission: createPermissionEngine({}),
       });
       const noWsResult = await noWsRuntime.runTask({
@@ -809,21 +810,18 @@ describe('session agent runtime', () => {
         signal: new AbortController().signal,
         eventSink: (event) => noWsEvents.push({ type: event.type, data: (event as { data?: unknown }).data }),
       });
-      expect(noWsResult.finishReason).toBe('stop');
-      expect(noWsResult.text).toBe('after missing workspace');
-      expect(noWsResult.toolEvents).toHaveLength(1);
-      expect(noWsResult.toolEvents[0]?.ok).toBe(false);
-      expect(
-        noWsResult.messages.some(
-          (message) => message.role === 'tool' && message.content.includes('未配置工作区'),
-        ),
-      ).toBe(true);
-      expect(noWsEvents.some((event) => event.type === 'tool.completed')).toBe(true);
+      expect(noWsResult.finishReason).toBe('error');
+      expect(noWsResult.error?.code).toBe('workspace_required');
+      expect(noWsModel.calls).toHaveLength(0);
+      expect(noWsResult.toolEvents).toEqual([]);
+      expect(noWsEvents).toEqual([]);
     } finally {
       storage.close();
     }
 
     const appHome = makeTempDir('runtime-core');
+    const repoRoot = makeTempDir('runtime-core-repo');
+    writeText(repoRoot, 'a.txt', 'hello from core\n');
     const core = await createCore({ appHome, env: {} });
     try {
       expect(core.config.paths.appHome).toBe(appHome);
@@ -831,24 +829,198 @@ describe('session agent runtime', () => {
       expect(core.context.buildRequest).toBeTypeOf('function');
       expect(core.context.compact).toBeTypeOf('function');
       expect(core.context.fingerprint).toBeTypeOf('function');
-      const permission = core.permission();
-      expect(permission.evaluate).toBeTypeOf('function');
-      const ws = core.tools.workspaceFactory(appHome);
+      const ws = core.tools.workspaceFactory(repoRoot);
       expect(ws.root.length).toBeGreaterThan(0);
+      const permission = core.permission({ workspace: ws });
+      expect(permission.evaluate).toBeTypeOf('function');
       const service = core.memory.createService({ mirrorEnabled: false, projectId: 'p' });
       expect(service.listMemories()).toEqual([]);
-      const model = new ScriptedChatModel([{ content: 'ok' }]);
-      const runtime = core.createTaskRuntime({ llm: model, permission });
+      const model = new ScriptedChatModel([
+        {
+          content: '',
+          toolCalls: [{ id: 'core_read', name: 'read_file', arguments: { path: 'a.txt' } }],
+          usage: { inputTokens: 20, outputTokens: 4 },
+        },
+        {
+          content: '',
+          toolCalls: [
+            {
+              id: 'core_write',
+              name: 'write_file',
+              arguments: { path: 'new.txt', content: 'created by generic runtime\n' },
+            },
+          ],
+          usage: { inputTokens: 30, outputTokens: 4 },
+        },
+        {
+          content: '',
+          toolCalls: [
+            {
+              id: 'core_patch',
+              name: 'apply_patch',
+              arguments: { patch: '*** Begin Patch\n*** Add File: c.txt\n+patched\n*** End Patch' },
+            },
+          ],
+          usage: { inputTokens: 40, outputTokens: 4 },
+        },
+        { content: 'generic ok', usage: { inputTokens: 50, outputTokens: 4 } },
+      ]);
+      const runtime = core.createTaskRuntime({ llm: model, permission, workspace: ws });
       const result = await runtime.runTask({
         systemPrompt: 'sys',
         history: [],
-        task: 'hello',
+        task: 'run tools',
         approvals: () => false,
-        budget: { maxRounds: 2 },
+        budget: { maxRounds: 6 },
+        signal: new AbortController().signal,
+        eventSink: () => undefined,
+        sessionId: 'generic-core',
+      });
+      expect(result.finishReason).toBe('stop');
+      expect(result.text).toBe('generic ok');
+      expect(result.toolEvents.map((event) => [event.tool, event.ok])).toEqual([
+        ['read_file', true],
+        ['write_file', true],
+        ['apply_patch', true],
+      ]);
+      expect(readFileSync(path.join(repoRoot, 'new.txt'), 'utf8')).toBe('created by generic runtime\n');
+      expect(readFileSync(path.join(repoRoot, 'c.txt'), 'utf8')).toBe('patched\n');
+      expect((model.calls[1]?.messages ?? []).map((message) => message.content).join('\n')).toContain(
+        'hello from core',
+      );
+      expect(core.storage.current.snapshots.listBySession('generic-core').length).toBeGreaterThanOrEqual(2);
+      const journals = core.storage.current.patchJournals.list();
+      expect(journals).toHaveLength(1);
+      expect(journals[0]?.status).toBe('committed');
+    } finally {
+      await core.close();
+    }
+  });
+
+  it('supports injected storage and custom context, and trims history on turn boundaries', async () => {
+    const ws = makeWorkspace('runtime-generic-inject');
+    const injected = createStorage({ dataDir: ws.dataDir });
+    const factory: SqliteStorageFactory = {
+      openStorageDatabase,
+      createStorage,
+      open(overrides = {}) {
+        return createStorage({ dataDir: ws.dataDir, ...overrides });
+      },
+      current: injected,
+    };
+    const appHome = makeTempDir('runtime-generic-inject-home');
+    const core = await createCore({ appHome, env: {}, storage: factory });
+    try {
+      expect(core.storage).toBe(factory);
+      expect(core.storage.current).toBe(injected);
+      let buildCalls = 0;
+      const customContext: ContextBuilder = {
+        buildRequest(input) {
+          buildCalls += 1;
+          return buildRequest(input);
+        },
+        compact: compactHistory,
+        fingerprint,
+      };
+      const echoTool: ToolDef<{ text: string }> = {
+        name: 'echo',
+        description: 'echo text',
+        parameters: z.object({ text: z.string() }).strict(),
+        kind: 'read',
+        async handler(args) {
+          return { ok: true, content: `echo:${args.text}` };
+        },
+      };
+      const model = new ScriptedChatModel([{ content: 'trimmed done' }]);
+      const workspace = core.tools.workspaceFactory(ws.root);
+      const permission = core.permission({ workspace });
+      const runtime = core.createTaskRuntime({
+        llm: model,
+        permission,
+        workspace,
+        tools: [echoTool],
+        context: customContext,
+      });
+      const result = await runtime.runTask({
+        systemPrompt: 'sys',
+        history: [
+          { role: 'user', kind: 'user', content: `old ${'x'.repeat(4000)}` },
+          {
+            role: 'assistant',
+            kind: 'assistant',
+            content: '',
+            toolCalls: [{ id: 'old_call', name: 'echo', args: { text: 'old' } }],
+          },
+          { role: 'tool', kind: 'tool', content: 'echo:old', toolCallId: 'old_call' },
+          { role: 'assistant', kind: 'assistant', content: 'old done' },
+          { role: 'user', kind: 'user', content: 'recent question' },
+          {
+            role: 'assistant',
+            kind: 'assistant',
+            content: '',
+            toolCalls: [{ id: 'new_call', name: 'echo', args: { text: 'hi' } }],
+          },
+          { role: 'tool', kind: 'tool', content: 'echo:hi', toolCallId: 'new_call' },
+          { role: 'assistant', kind: 'assistant', content: 'recent done' },
+        ],
+        task: 'latest task',
+        approvals: () => false,
+        budget: { maxRounds: 2, maxContextTokens: 200 },
         signal: new AbortController().signal,
         eventSink: () => undefined,
       });
-      expect(result.text).toBe('ok');
+      expect(result.finishReason).toBe('stop');
+      expect(result.text).toBe('trimmed done');
+      expect(buildCalls).toBeGreaterThan(0);
+      const sent = model.calls[0]?.messages ?? [];
+      const joined = sent.map((message) => message.content).join('\n');
+      expect(joined).toContain('recent question');
+      expect(joined).toContain('latest task');
+      expect(joined).not.toContain('old xxx');
+      expect(
+        sent.some(
+          (message) =>
+            message.role === 'assistant' && message.toolCalls?.some((call) => call.id === 'new_call'),
+        ),
+      ).toBe(true);
+      expect(sent.some((message) => message.role === 'tool' && message.toolCallId === 'new_call')).toBe(
+        true,
+      );
+      expect(sent.some((message) => message.toolCallId === 'old_call')).toBe(false);
+
+      // Storage-derived snapshots work for generic write_file calls.
+      const writeModel = new ScriptedChatModel([
+        {
+          content: '',
+          toolCalls: [
+            {
+              id: 'gen_write',
+              name: 'write_file',
+              arguments: { path: 'generic.txt', content: 'generic\n' },
+            },
+          ],
+        },
+        { content: 'written' },
+      ]);
+      const writeRuntime = core.createTaskRuntime({
+        llm: writeModel,
+        permission,
+        workspace,
+        tools: core.tools.registry.list(),
+      });
+      const writeResult = await writeRuntime.runTask({
+        systemPrompt: 'sys',
+        history: [],
+        task: 'write generic.txt',
+        approvals: () => false,
+        budget: { maxRounds: 3 },
+        signal: new AbortController().signal,
+        eventSink: () => undefined,
+        sessionId: 'generic-inject',
+      });
+      expect(writeResult.finishReason).toBe('stop');
+      expect(readFileSync(path.join(ws.root, 'generic.txt'), 'utf8')).toBe('generic\n');
+      expect(injected.snapshots.listBySession('generic-inject')).toHaveLength(1);
     } finally {
       await core.close();
     }

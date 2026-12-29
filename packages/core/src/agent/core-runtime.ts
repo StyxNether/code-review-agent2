@@ -45,6 +45,8 @@ export interface CoreOptions {
   envWriter?: EnvVarWriterPort;
   /** Run startup recovery when opening storage (default true; CLI passes false while a server is live). */
   recoverOnOpen?: boolean;
+  /** Optional storage factory override (H2 may inject its own SQLite adapter). */
+  storage?: SqliteStorageFactory;
 }
 
 export type PermissionEngineFactory = (
@@ -90,7 +92,7 @@ export interface CoreRuntime {
   close(): Promise<void>;
 }
 
-/** Public contract alias consumed by H2 (`import type { CoreRuntimePort } from '@cra2/core'`). */
+/** Public contract alias consumed by H2 (same type is re-exported at the package root). */
 export type CoreRuntimePort = CoreRuntime;
 
 /**
@@ -111,12 +113,26 @@ export async function createCore(options: CoreOptions): Promise<CoreRuntime> {
     ...(options.envWriter !== undefined ? { envWriter: options.envWriter } : {}),
     clock,
   });
-  const dataDir = config.paths.dataDir;
-  const storage = createStorage({
-    dataDir,
-    clock,
-    ...(options.recoverOnOpen !== undefined ? { recoverOnOpen: options.recoverOnOpen } : {}),
-  });
+  const configuredDataDir = config.paths.dataDir;
+  const storageFactory: SqliteStorageFactory =
+    options.storage ??
+    (() => {
+      const open = (overrides: Partial<StorageOptions> = {}): Storage =>
+        createStorage({
+          dataDir: configuredDataDir,
+          clock,
+          ...(options.recoverOnOpen !== undefined ? { recoverOnOpen: options.recoverOnOpen } : {}),
+          ...overrides,
+        });
+      return {
+        openStorageDatabase,
+        createStorage,
+        open,
+        current: open(),
+      };
+    })();
+  const storage = storageFactory.current;
+  const dataDir = storage.database.dataDir;
   const registry = createToolRegistry(createBuiltinTools());
   const executor = createToolExecutor();
   const memoryStore = createMemoryStore(storage.database);
@@ -142,19 +158,6 @@ export async function createCore(options: CoreOptions): Promise<CoreRuntime> {
         clock: serviceClock ?? clock,
       });
     },
-  };
-
-  const storageFactory: SqliteStorageFactory = {
-    openStorageDatabase,
-    createStorage,
-    open(overrides = {}) {
-      return createStorage({
-        dataDir,
-        clock,
-        ...overrides,
-      });
-    },
-    current: storage,
   };
 
   const context: ContextBuilder = { buildRequest, compact: compactHistory, fingerprint };

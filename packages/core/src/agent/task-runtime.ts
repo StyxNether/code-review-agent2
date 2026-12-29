@@ -3,14 +3,18 @@ import { DynamicStructuredTool } from '@langchain/core/tools';
 import { createAgent, createMiddleware } from 'langchain';
 import { canonicalJson, type CallUsage, type ToolResult, type UsageSummary } from '@cra2/protocol';
 import {
+  buildRequest,
   canonicalizeTools,
+  compactHistory,
   estimateRequestTokens,
   fingerprint,
   toolDefinitionFromZod,
+  type ContextBuilder,
 } from '../context/builder.js';
 import { isContextOverflowError } from '../context/manager.js';
 import { maskSecrets, redactValue } from '../permissions/redact.js';
 import type { ChatModelResponse } from '../llm/model.js';
+import type { Storage } from '../storage/index.js';
 import { createToolExecutor, type ToolExecutor } from '../tools/executor.js';
 import { errorResult, type ToolDef } from '../tools/types.js';
 import { isAbortError } from '../util/abort.js';
@@ -112,18 +116,48 @@ function taskToMessages(task: string | RuntimeMessage[]): RuntimeMessage[] {
   return task.map((message) => ({ ...message }));
 }
 
+function isTurnStart(message: RuntimeMessage | undefined): boolean {
+  return (
+    message !== undefined &&
+    message.role === 'user' &&
+    (message.kind === undefined || message.kind === 'user')
+  );
+}
+
+/**
+ * Budget trim candidates in ascending order: the start of each real user turn
+ * inside the caller-provided history plus the task boundary. Cutting only at
+ * these points never separates an assistant `toolCalls` message from its tool
+ * replies, and always preserves the task messages themselves.
+ */
+function trimCandidates(messages: readonly RuntimeMessage[], historyCount: number): number[] {
+  const candidates: number[] = [];
+  for (let index = 0; index < historyCount && index < messages.length; index += 1) {
+    if (isTurnStart(messages[index])) {
+      candidates.push(index);
+    }
+  }
+  if (historyCount > 0 && historyCount < messages.length) {
+    candidates.push(historyCount);
+  }
+  return candidates;
+}
+
 function buildDefaultPrepared(input: {
   systemPrompt: string;
   tools: readonly ToolDef[];
   messages: RuntimeMessage[];
   isFinalize: boolean;
   maxContextTokens?: number;
+  context: ContextBuilder;
+  /** Number of leading messages that came from caller history (task starts after). */
+  historyCount: number;
 }): PreparedModelCall {
   const contextTools = canonicalizeTools(input.tools.map((tool) => toolDefinitionFromZod(tool)));
   const effectiveTools = input.isFinalize ? [] : contextTools;
   // The finalization exception is a single tool-less call with an explicit
   // instruction to answer directly; include it in the fingerprinted history.
-  let messages = input.isFinalize
+  const baseMessages = input.isFinalize
     ? [
         ...input.messages,
         {
@@ -135,43 +169,52 @@ function buildDefaultPrepared(input: {
         },
       ]
     : input.messages.slice();
-  const computeFingerprint = (history: readonly RuntimeMessage[]): ReturnType<typeof fingerprint> =>
-    fingerprint({
+  const compute = (
+    messages: RuntimeMessage[],
+  ): { prepared: PreparedModelCall; toolsJson: string } => {
+    const bundle = input.context.buildRequest({
       systemPrompt: input.systemPrompt,
       tools: effectiveTools,
-      history: history.map((message) => ({
-        role: message.role,
-        content: message.content,
-        ...(message.toolCalls !== undefined ? { toolCalls: message.toolCalls } : {}),
-        ...(message.toolCallId !== undefined ? { toolCallId: message.toolCallId } : {}),
-      })),
+      history: messages,
       epoch: 0,
     });
-  let fp = computeFingerprint(messages);
-  if (
-    input.maxContextTokens !== undefined &&
-    input.maxContextTokens > 0 &&
-    estimateRequestTokens(input.systemPrompt, fp.toolsJson, messages) > input.maxContextTokens
-  ) {
-    // Deterministic generic-path guard: drop the oldest messages until the
-    // request fits the supplied budget (H1 uses ContextManager compaction).
+    return {
+      toolsJson: bundle.toolsJson,
+      prepared: {
+        systemPrompt: bundle.systemPrompt,
+        messages: bundle.messages.filter((message) => message.role !== 'system') as RuntimeMessage[],
+        tools: effectiveTools,
+        staticPrefixFingerprint: bundle.staticPrefixFingerprint,
+        requestPrefixFingerprint: bundle.requestPrefixFingerprint,
+        epoch: bundle.epoch,
+        mode: input.isFinalize ? 'max_rounds_finalize' : 'normal',
+      },
+    };
+  };
+  let messages = baseMessages;
+  let computed = compute(messages);
+  const maxTokens = input.maxContextTokens;
+  if (maxTokens !== undefined && maxTokens > 0) {
+    const candidates = trimCandidates(baseMessages, input.historyCount);
+    let offset = 0;
+    let candidateIndex = 0;
     while (
-      messages.length > 1 &&
-      estimateRequestTokens(input.systemPrompt, fp.toolsJson, messages) > input.maxContextTokens
+      estimateRequestTokens(computed.prepared.systemPrompt, computed.toolsJson, messages) > maxTokens
     ) {
-      messages = messages.slice(1);
-      fp = computeFingerprint(messages);
+      while (candidateIndex < candidates.length && (candidates[candidateIndex] ?? 0) <= offset) {
+        candidateIndex += 1;
+      }
+      const nextCut = candidates[candidateIndex];
+      if (nextCut === undefined || nextCut >= baseMessages.length) {
+        break;
+      }
+      candidateIndex += 1;
+      offset = nextCut;
+      messages = baseMessages.slice(offset);
+      computed = compute(messages);
     }
   }
-  return {
-    systemPrompt: input.systemPrompt,
-    messages,
-    tools: effectiveTools,
-    staticPrefixFingerprint: fp.staticPrefixFingerprint,
-    requestPrefixFingerprint: fp.requestPrefixFingerprint,
-    epoch: 0,
-    mode: input.isFinalize ? 'max_rounds_finalize' : 'normal',
-  };
+  return computed.prepared;
 }
 
 function summarizeUsage(calls: Array<{ usage: CallUsage; model: string }>): UsageSummary {
@@ -254,6 +297,20 @@ function summarizeUsage(calls: Array<{ usage: CallUsage; model: string }>): Usag
  */
 export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
   const executor: ToolExecutor = createToolExecutor();
+  const context: ContextBuilder = options.context ?? {
+    buildRequest,
+    compact: compactHistory,
+    fingerprint,
+  };
+  const storage: Storage | undefined =
+    options.storage === undefined
+      ? undefined
+      : 'database' in options.storage
+        ? options.storage
+        : options.storage.current;
+  const runtimeDataDir = options.dataDir ?? storage?.database.dataDir ?? options.workspace?.dataDir;
+  const runtimeSnapshots = options.snapshots ?? storage?.snapshots;
+  const runtimePatchJournals = options.patchJournals ?? storage?.patchJournals;
 
   function resolveRuntimeTools(inputTools: readonly ToolDef[] | undefined): ToolDef<unknown>[] {
     const chosen = inputTools ?? options.tools ?? [];
@@ -297,6 +354,37 @@ export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
     };
 
     let runMessages: RuntimeMessage[] = [...input.history.map((m) => ({ ...m })), ...taskToMessages(input.task)];
+    // Fail fast before the first model call when tools cannot possibly run:
+    // per-tool silent failures (design §19.1 generic runtime) hide miswiring.
+    if (tools.length > 0) {
+      if (options.workspace === undefined) {
+        return {
+          text: '',
+          messages: runMessages.map((message) => ({ ...message })),
+          usage: summarizeUsage([]),
+          toolEvents: [],
+          finishReason: 'error',
+          error: {
+            code: 'workspace_required',
+            message: `运行时未配置工作区（workspace），无法执行 ${String(tools.length)} 个工具；请传入 workspace 或改用无工具任务。`,
+          },
+        };
+      }
+      if (runtimeDataDir === undefined) {
+        return {
+          text: '',
+          messages: runMessages.map((message) => ({ ...message })),
+          usage: summarizeUsage([]),
+          toolEvents: [],
+          finishReason: 'error',
+          error: {
+            code: 'data_dir_required',
+            message: `运行时未配置数据目录（dataDir），无法执行 ${String(tools.length)} 个工具；请传入 dataDir 或注入 storage。`,
+          },
+        };
+      }
+    }
+    const historyCount = input.history.length;
     let finalText = '';
     let roundsUsed = 0;
     let finalizeUsed = false;
@@ -498,6 +586,8 @@ export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
             tools,
             messages: runMessages,
             isFinalize,
+            context,
+            historyCount,
             ...(input.budget.maxContextTokens !== undefined
               ? { maxContextTokens: input.budget.maxContextTokens }
               : {}),
@@ -741,7 +831,7 @@ export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
             round,
           });
         }
-        if (options.workspace === undefined || options.dataDir === undefined) {
+        if (options.workspace === undefined || runtimeDataDir === undefined) {
           return handleSyntheticToolFailure({
             toolCallId,
             toolName,
@@ -784,14 +874,14 @@ export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
           ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
           toolCallId,
           workspace: options.workspace,
-          dataDir: options.dataDir,
+          dataDir: runtimeDataDir,
           permission: options.permission,
           mode: input.permissionMode ?? 'auto',
           headless: input.headless ?? options.headless ?? false,
           signal: controller.signal,
           ...(options.tracker !== undefined ? { tracker: options.tracker } : {}),
-          ...(options.snapshots !== undefined ? { snapshots: options.snapshots } : {}),
-          ...(options.patchJournals !== undefined ? { patchJournals: options.patchJournals } : {}),
+          ...(runtimeSnapshots !== undefined ? { snapshots: runtimeSnapshots } : {}),
+          ...(runtimePatchJournals !== undefined ? { patchJournals: runtimePatchJournals } : {}),
           ...(options.memory !== undefined ? { memory: options.memory } : {}),
           ...(options.projectId !== undefined ? { projectId: options.projectId } : {}),
           ...(options.env !== undefined ? { env: options.env } : {}),

@@ -818,6 +818,8 @@ interface CoreOptions {
   clock?: () => Date;
   fetch?: typeof fetch;                       // 测试/代理注入（LLM HTTP）
   envWriter?: EnvVarWriterPort;               // 可选：OS 级环境变量持久化端口（server/CLI 注入）
+  recoverOnOpen?: boolean;                    // 打开存储时是否执行启动恢复（默认 true；服务存活时 CLI 传 false）
+  storage?: SqliteStorageFactory;             // 可选：注入自定义存储适配器（默认 createStorage；H2 可传自己的实现）
 }
 
 interface CoreRuntime {
@@ -848,10 +850,10 @@ interface TaskRuntimeOptions {
   llm: ChatModelPort;
   tools?: readonly ToolDef[];                 // 默认工具集，可被 runTask.tools 覆盖
   permission: PermissionEngine;
-  storage?: Storage | { readonly current?: Storage }; // H1 存储或暴露 .current 的工厂
+  storage?: Storage | { readonly current?: Storage }; // H1 存储或暴露 .current 的工厂；generic 路径派生 dataDir/snapshots/patchJournals
   memory?: MemoryPort;                        // 通用记忆端口；H2 角色记忆由 H2 自主实现
   eventSink?: (event: CoreEvent) => void;
-  context?: ContextBuilder;                   // 纯函数 context（generic 路径用 buildRequest/fingerprint）
+  context?: ContextBuilder;                   // 纯函数 context；generic 路径用 buildRequest/fingerprint 生成消息与双指纹（默认内置）
   // H1/runtime extras（H2 可省略）：
   workspace?: Workspace;
   dataDir?: string;
@@ -906,8 +908,31 @@ interface TaskRuntime {
 }
 ```
 
-> 返回的自有消息 DTO 为 `RuntimeMessage`（`type Message = RuntimeMessage`），事件为 `CoreEvent`（durable `CoreDurableEvent` / ephemeral `CoreEphemeralEvent`）；`TaskRuntimeHooks` 为可选宿主钩子，generic 调用方省略。`storage`/`context` 在 generic 路径的消费方式见本节下方最小接线示例与实现说明。
+> 返回的自有消息 DTO 为 `RuntimeMessage`（`type Message = RuntimeMessage`），事件为 `CoreEvent`（durable `CoreDurableEvent` / ephemeral `CoreEphemeralEvent`）；`TaskRuntimeHooks` 为可选宿主钩子，generic 调用方省略。
+
+**generic 路径行为（v1 实现）**：
+
+- **context**：每个模型调用都经注入的 `ContextBuilder.buildRequest` 生成非 system 消息与 `staticPrefixFingerprint`/`requestPrefixFingerprint`/`epoch`（默认使用内置纯函数实现）；`maxContextTokens` 预算裁剪只按完整 turn 边界（真实 user 消息 / task 边界）删除最旧历史，绝不拆散 assistant `toolCalls` 与其 `tool` 回复，且始终保留 task 消息。
+- **storage**：`options.storage`（`Storage` 或暴露 `.current` 的工厂）未显式提供 `snapshots`/`patchJournals`/`dataDir` 时自动派生（`dataDir` 缺省取 `storage.database.dataDir`），因此 generic 工具调用的写前快照与 `apply_patch` journal 真实生效。
+- **运行前校验**：工具集非空但缺少 `workspace`（或无法解析 `dataDir`）时，在第一次模型调用前返回结构化 `TaskResult`：`finishReason: 'error'`、`error.code: 'workspace_required' | 'data_dir_required'`，不发起模型调用、不逐工具静默失败。无工具任务不需要 workspace。
+- **storage 注入**：`createCore({ storage })` 时 `memory`/`permissions`/`storageFactory` 全部使用注入实例；`createCore().createTaskRuntime` 默认绑定该 `storage`、内置 `context`、`dataDir` 与注册表工具集。
+
+**最小 H2 接线示例**：
+
+```ts
+const core = await createCore({ appHome, envPrefix: 'CRW2', env: process.env, storage: myStorageFactory });
+const workspace = core.tools.workspaceFactory('/path/to/repo');       // 文件/命令工具必需
+const permission = core.permission({ workspace });
+const runtime = core.createTaskRuntime({
+  llm: core.llm.createModel(resolved), permission, workspace,
+  tools: core.tools.registry.list(), context: core.context,
+});
+const result = await runtime.runTask({
+  systemPrompt: nodePrompt, history: nodeHistory, task: nodeTask,
+  approvals: approvalFn, budget: { maxRounds: 8 }, signal: controller.signal, eventSink: collect,
+});
+```
 
 - **H1 与 H2 边界**：H1 的 `SessionAgent` 包装 `TaskRuntime` 实现会话行为（会话历史存储、审批资源、undo、事件持久化、模型切换、上下文压缩落库）；H2 直接调用 `createTaskRuntime`/`runTask`，**自己拥有节点上下文（history/status/memory）与角色记忆**，不得依赖 H1 `MemoryStore` 承载角色记忆（H1 MemoryStore 仅项目/用户通用记忆）。
-- H2 若使用 `CoreRuntime.storage`，得到的是 H1 schema；H2 应使用自己的 `appHome`/DB 或注入自己的 `SqliteStorageFactory` 适配器，不直接写 H1 业务表。
+- H2 若使用 `CoreRuntime.storage`，得到的是 H1 schema；H2 应使用自己的 `appHome`/DB 或通过 `createCore({ storage })` 注入自己的 `SqliteStorageFactory` 适配器（`memory`/`permissions`/runtime 均消费注入实例），不直接写 H1 业务表。
 - 公开接口以本块为准；变更需同步更新契约测试与 `VENDOR.json` 说明。
