@@ -106,7 +106,10 @@ describe('core read model', () => {
         workspaceId: workspaceRecord.id,
         kind: 'inline',
         target: { kind: 'inline', root: ws.root, files: ['note.txt'] },
-        result: { files: [], summary: '未发现问题' },
+        result: {
+          files: [{ file: 'note.txt', findings: [], summary: '未发现问题' }],
+          summary: '未发现问题',
+        },
       });
 
       // File changes: one normal create and one credential-class snapshot masked.

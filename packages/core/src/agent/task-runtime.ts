@@ -14,6 +14,7 @@ import {
 import { isContextOverflowError } from '../context/manager.js';
 import { maskSecrets, redactValue } from '../permissions/redact.js';
 import type { ChatModelResponse } from '../llm/model.js';
+import { StorageError } from '../storage/errors.js';
 import type { Storage } from '../storage/index.js';
 import { createToolExecutor, type ToolExecutor } from '../tools/executor.js';
 import { errorResult, type ToolDef } from '../tools/types.js';
@@ -1107,13 +1108,22 @@ function lastAssistantText(messages: readonly RuntimeMessage[]): string {
 function classifyRuntimeError(error: unknown): TaskError {
   let cursor: unknown = error;
   const seen = new Set<unknown>();
+  let storageSource = false;
   for (let depth = 0; depth < 8 && typeof cursor === 'object' && cursor !== null; depth += 1) {
     if (seen.has(cursor)) {
       break;
     }
     seen.add(cursor);
+    if (cursor instanceof StorageError) {
+      storageSource = true;
+    }
     if (cursor instanceof AgentError) {
-      return { code: cursor.code, message: cursor.message, retryable: cursor.retryable };
+      return {
+        code: cursor.code,
+        message: cursor.message,
+        retryable: cursor.retryable,
+        ...(storageSource ? { source: 'storage' as const } : {}),
+      };
     }
     const candidate = cursor as {
       code?: unknown;
@@ -1131,6 +1141,7 @@ function classifyRuntimeError(error: unknown): TaskError {
         code: candidate.code,
         message,
         ...(typeof candidate.retryable === 'boolean' ? { retryable: candidate.retryable } : {}),
+        ...(storageSource ? { source: 'storage' as const } : {}),
       };
     }
     cursor = candidate.cause;
@@ -1152,6 +1163,7 @@ function classifyRuntimeError(error: unknown): TaskError {
     code,
     message: message !== '' ? message : '运行时错误',
     ...(typeof candidate.retryable === 'boolean' ? { retryable: candidate.retryable } : {}),
+    ...(storageSource ? { source: 'storage' as const } : {}),
   };
 }
 

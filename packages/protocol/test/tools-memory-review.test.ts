@@ -111,7 +111,7 @@ describe('review result schema', () => {
     expect(result.files[0]?.findings[1]?.uncertain).toBe(true);
   });
 
-  it('rejects invalid severity, empty issue/location, and missing summary', () => {
+  it('rejects invalid severity, empty issue/location, empty files and blank summary', () => {
     const validFinding = { severity: '一般', location: 'a.py:1', issue: 'x', suggestion: 'y' };
     expect(
       ReviewResultSchema.safeParse({
@@ -132,6 +132,12 @@ describe('review result schema', () => {
       }).success,
     ).toBe(false);
     expect(ReviewResultSchema.safeParse({ files: [] }).success).toBe(false);
+    expect(ReviewResultSchema.safeParse({ files: [], summary: '整体摘要' }).success).toBe(false);
+    const validFile = { file: 'a.py', findings: [], summary: '' };
+    expect(ReviewResultSchema.safeParse({ files: [validFile] }).success).toBe(false);
+    expect(ReviewResultSchema.safeParse({ files: [validFile], summary: '' }).success).toBe(false);
+    expect(ReviewResultSchema.safeParse({ files: [validFile], summary: '   \n' }).success).toBe(false);
+    expect(ReviewResultSchema.safeParse({ files: [validFile], summary: '整体摘要' }).success).toBe(true);
   });
 
   it('validates review targets and persisted review records', () => {
@@ -149,11 +155,17 @@ describe('review result schema', () => {
       sessionId: 'sess_1',
       kind: 'inline',
       target: { kind: 'inline', root: '/repo/src', files: ['a.ts'] },
-      result: { files: [], summary: '' },
+      result: { files: [{ file: 'a.ts', findings: [], summary: '未发现问题' }], summary: '未发现问题' },
       reportPath: '/data/artifacts/reviews/run_1.md',
       createdAt: '2026-12-29T10:00:00.000Z',
     });
-    expect(record.result.files).toEqual([]);
+    expect(record.result.files).toHaveLength(1);
+    expect(
+      ReviewRecordSchema.safeParse({
+        ...record,
+        result: { files: [], summary: '' },
+      }).success,
+    ).toBe(false);
     expect(
       ReviewRecordSchema.safeParse({
         ...record,

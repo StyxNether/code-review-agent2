@@ -3,6 +3,12 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Approval } from '@cra2/protocol';
 import {
+  createCoreReadModel,
+  createContextManager,
+  createSessionService,
+  createWorkspace,
+} from '../src/index.js';
+import {
   createStorage,
   MIGRATIONS,
   openStorageDatabase,
@@ -12,7 +18,7 @@ import {
   writePatchJournalArtifact,
   type Migration,
 } from '../src/storage/index.js';
-import { makeTempDir, writeText } from './helpers.js';
+import { makeTempDir, makeWorkspace, writeText } from './helpers.js';
 
 function makeApproval(overrides: Partial<Approval> = {}): Approval {
   return {
@@ -69,9 +75,9 @@ describe('SQLite storage foundation', () => {
       const migrations = sqlite
         .prepare('SELECT version FROM schema_migrations ORDER BY version')
         .all() as { version: number }[];
-      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6]);
-      expect(storage.database.migrationResult.appliedVersions).toEqual([1, 2, 3, 4, 5, 6]);
-      expect(storage.database.migrationResult.currentVersion).toBe(6);
+      expect(migrations.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(storage.database.migrationResult.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(storage.database.migrationResult.currentVersion).toBe(7);
     } finally {
       storage.close();
     }
@@ -84,7 +90,7 @@ describe('SQLite storage foundation', () => {
     const second = openStorageDatabase({ dataDir });
     try {
       expect(second.migrationResult.appliedVersions).toEqual([]);
-      expect(second.migrationResult.currentVersion).toBe(6);
+      expect(second.migrationResult.currentVersion).toBe(7);
     } finally {
       second.close();
     }
@@ -105,14 +111,103 @@ describe('SQLite storage foundation', () => {
     }
     const upgraded = openStorageDatabase({ dataDir });
     try {
-      expect(upgraded.migrationResult.appliedVersions).toEqual([6]);
-      expect(upgraded.migrationResult.currentVersion).toBe(6);
+      expect(upgraded.migrationResult.appliedVersions).toEqual([6, 7]);
+      expect(upgraded.migrationResult.currentVersion).toBe(7);
       const row = upgraded.sqlite
         .prepare("SELECT max_context_tokens AS budget FROM sessions WHERE id = 'sess-legacy'")
         .get() as { budget: number | null };
       expect(row.budget).toBeNull();
     } finally {
       upgraded.close();
+    }
+  });
+
+  it('migration v7 normalizes legacy empty ReviewResult rows for reads and session export', () => {
+    const base = makeWorkspace('storage-review-migration');
+    const legacy = openStorageDatabase({ dataDir: base.dataDir, migrations: MIGRATIONS.slice(0, 6) });
+    try {
+      legacy.sqlite
+        .prepare(
+          `INSERT INTO sessions (id, title, model_ref, permission_mode, status, created_at, updated_at)
+           VALUES ('sess-legacy', 'legacy', 'DeepSeek/deepseek-flash', 'auto', 'active', '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z')`,
+        )
+        .run();
+      legacy.sqlite
+        .prepare(
+          `INSERT INTO reviews (id, run_id, session_id, kind, target_json, result_json, created_at)
+           VALUES ('rev-legacy', 'run-legacy', 'sess-legacy', 'inline', ?, ?, '2026-12-29T00:00:00.000Z')`,
+        )
+        .run(
+          JSON.stringify({ kind: 'inline', root: base.root, files: ['a.py'] }),
+          JSON.stringify({ files: [], summary: '' }),
+        );
+      legacy.sqlite
+        .prepare(
+          `INSERT INTO reviews (id, run_id, session_id, kind, target_json, result_json, created_at)
+           VALUES ('rev-broken', 'run-broken', 'sess-broken', 'inline', ?, ?, '2026-12-29T00:00:00.000Z')`,
+        )
+        .run(
+          JSON.stringify({ kind: 'inline', root: base.root, files: ['a.py'] }),
+          JSON.stringify({ files: 'oops' }),
+        );
+      legacy.sqlite
+        .prepare(
+          `INSERT INTO reviews (id, run_id, session_id, kind, target_json, result_json, created_at)
+           VALUES ('rev-extra', 'run-extra', 'sess-extra', 'inline', ?, ?, '2026-12-29T00:00:00.000Z')`,
+        )
+        .run(
+          JSON.stringify({ kind: 'inline', root: base.root, files: ['a.py'] }),
+          JSON.stringify({
+            files: [{ file: 'a.py', findings: [], summary: '无问题' }],
+            summary: '无问题',
+            extra: 1,
+          }),
+        );
+    } finally {
+      legacy.close();
+    }
+
+    const storage = createStorage({ dataDir: base.dataDir });
+    try {
+      expect(storage.database.migrationResult.appliedVersions).toEqual([7]);
+      expect(storage.database.migrationResult.currentVersion).toBe(7);
+      const record = storage.reviews.getByRunId('run-legacy');
+      expect(record?.result.files).toHaveLength(1);
+      expect(record?.result.files[0]?.file).toBe('a.py');
+      expect(record?.result.summary.trim()).not.toBe('');
+
+      const context = createContextManager({
+        database: storage.database,
+        sessions: storage.sessions,
+      });
+      const service = createSessionService({
+        database: storage.database,
+        sessions: storage.sessions,
+        snapshots: storage.snapshots,
+        context,
+        reviews: storage.reviews,
+      });
+      expect(service.exportSessionData('sess-legacy').findings).toEqual([]);
+      expect(service.exportSession('sess-legacy', 'md')).toContain('# legacy');
+
+      const readModel = createCoreReadModel({
+        storage,
+        workspaceFactory: (root) => createWorkspace({ root, dataDir: base.dataDir }),
+      });
+      expect(readModel.getSessionDetail('sess-legacy')?.reviews.map((entry) => entry.id)).toEqual([
+        'rev-legacy',
+      ]);
+
+      // Structurally corrupt rows (including unexpected top-level fields) are
+      // not rewritten and still fail loudly.
+      expect(() => storage.reviews.getByRunId('run-broken')).toThrow(StorageError);
+      expect(() => storage.reviews.getByRunId('run-extra')).toThrow(StorageError);
+      const extraRow = storage.database.sqlite
+        .prepare("SELECT result_json AS raw FROM reviews WHERE id = 'rev-extra'")
+        .get() as { raw: string };
+      expect(JSON.parse(extraRow.raw)).toMatchObject({ extra: 1 });
+    } finally {
+      storage.close();
     }
   });
 
@@ -131,7 +226,7 @@ describe('SQLite storage foundation', () => {
       const row = database.sqlite.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as {
         v: number;
       };
-      expect(row.v).toBe(6);
+      expect(row.v).toBe(7);
     } finally {
       database.close();
     }

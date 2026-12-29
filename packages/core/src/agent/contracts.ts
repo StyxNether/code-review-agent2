@@ -202,6 +202,8 @@ export interface TaskError {
   code: string;
   message: string;
   retryable?: boolean;
+  /** Set when the failure originated from the storage layer (e.g. StorageError). */
+  source?: 'storage';
 }
 
 export interface TaskResult {

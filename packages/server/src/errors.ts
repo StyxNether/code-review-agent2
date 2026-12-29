@@ -140,6 +140,8 @@ function reviewErrorStatus(code: ReviewError['code']): number {
       return 502;
     case 'cancelled':
       return 409;
+    case 'storage_error':
+    case 'internal_error':
     case 'io_error':
       return 500;
     default:

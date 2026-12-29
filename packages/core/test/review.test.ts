@@ -6,11 +6,14 @@ import {
   createReviewRunner,
   createSessionService,
   createStorage,
+  INLINE_REVIEW_MAX_CONTENT_BYTES,
+  LLMError,
   normalizeReviewResult,
   parseReviewResult,
   renderReviewJson,
   renderReviewMarkdown,
   ReviewError,
+  StorageError,
   type ReviewRunner,
 } from '../src/index.js';
 import { makeWorkspace, ScriptedChatModel, writeText } from './helpers.js';
@@ -89,6 +92,15 @@ function lastUserMessage(model: ScriptedChatModel, callIndex: number): string {
     .join('\n---\n');
 }
 
+async function captureError(fn: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await fn();
+  } catch (error) {
+    return error;
+  }
+  throw new Error('预期抛出错误但成功返回');
+}
+
 describe('review output contract', () => {
   it('parses fenced JSON, rejects invalid contracts, and renders md/json from one result', () => {
     const valid = parseReviewResult('```json\n' + reviewJson({ file: 'a.py' }) + '\n```');
@@ -106,6 +118,21 @@ describe('review output contract', () => {
       expect(invalid.issues.length).toBeGreaterThan(0);
     }
     expect(parseReviewResult('no json here').ok).toBe(false);
+    const emptyFiles = parseReviewResult(JSON.stringify({ files: [], summary: '整体摘要' }));
+    expect(emptyFiles.ok).toBe(false);
+    if (!emptyFiles.ok) {
+      expect(emptyFiles.issues.join('；')).toContain('files');
+    }
+    const blankSummary = parseReviewResult(
+      JSON.stringify({
+        files: [{ file: 'a.py', findings: [], summary: '' }],
+        summary: '   ',
+      }),
+    );
+    expect(blankSummary.ok).toBe(false);
+    if (!blankSummary.ok) {
+      expect(blankSummary.issues.join('；')).toContain('summary');
+    }
   });
 
   it('normalizes Windows/absolute paths and locations to POSIX relative form', () => {
@@ -127,7 +154,7 @@ describe('review output contract', () => {
             summary: '',
           },
         ],
-        summary: '',
+        summary: '整体摘要',
       },
       { root },
     );
@@ -158,7 +185,7 @@ describe('review output contract', () => {
             summary: '',
           },
         ],
-        summary: '',
+        summary: '整体摘要',
       },
       { root },
     );
@@ -606,6 +633,29 @@ describe('review runner', () => {
     }
   });
 
+  it('retries once when files/summary violate the non-empty ReviewResult contract', async () => {
+    const env = setupReview('review-empty-summary', [
+      {
+        content: JSON.stringify({
+          files: [{ file: 'a.ts', findings: [], summary: '' }],
+          summary: '   ',
+        }),
+      },
+      { content: reviewJson({ file: 'a.ts' }) },
+    ]);
+    try {
+      const file = writeText(env.base.root, 'a.ts', 'const a = 1;\n');
+      const result = await env.runner.run({ paths: [file], cwd: env.base.root });
+      expect(env.model.calls).toHaveLength(2);
+      expect(result.result.summary).toBe('整体摘要');
+      const retryPrompt = lastUserMessage(env.model, 1);
+      expect(retryPrompt).toContain('未通过 ReviewResult');
+      expect(retryPrompt).toContain('summary');
+    } finally {
+      env.storage.close();
+    }
+  });
+
   it('fails with exit code 2 when both attempts produce invalid ReviewResult', async () => {
     const env = setupReview('review-invalid', [
       { content: '{"files": []}' },
@@ -724,6 +774,171 @@ describe('review runner', () => {
         runId: result.runId,
       });
       expect(service.exportSession(result.sessionId, 'md')).toContain('## 审查发现');
+    } finally {
+      env.storage.close();
+    }
+  });
+
+  it('keeps inline file and stdin prompts within the 2000-line / 64 KiB budget', async () => {
+    const env = setupReview('review-large-inline', [
+      { content: reviewJson({ file: 'huge.ts' }) },
+      { content: reviewJson({ file: '<stdin>' }) },
+    ]);
+    try {
+      const hugeLine = 'x'.repeat(2000);
+      const huge = writeText(
+        env.base.root,
+        'huge.ts',
+        `${Array.from({ length: 2000 }, () => hugeLine).join('\n')}\n`,
+      );
+      const fileResult = await env.runner.run({ paths: [huge], cwd: env.base.root });
+      expect(fileResult.kind).toBe('inline');
+      expect(env.model.calls).toHaveLength(1);
+      const filePrompt = lastUserMessage(env.model, 0);
+      expect(Buffer.byteLength(filePrompt, 'utf8')).toBeLessThanOrEqual(
+        INLINE_REVIEW_MAX_CONTENT_BYTES + 4096,
+      );
+      expect(filePrompt).toContain('内容因行数/字节上限被截断');
+      expect(filePrompt).toContain('还有更多内容');
+      // Only a bounded prefix of the 2000 long lines is embedded.
+      const embeddedLongLines = filePrompt.split('\n').filter((line) => line.includes(hugeLine));
+      expect(embeddedLongLines.length).toBeGreaterThan(0);
+      expect(embeddedLongLines.length).toBeLessThan(40);
+
+      const stdinResult = await env.runner.run({
+        stdin: Array.from({ length: 2000 }, () => hugeLine).join('\n'),
+        cwd: env.base.root,
+      });
+      expect(stdinResult.kind).toBe('stdin');
+      expect(env.model.calls).toHaveLength(2);
+      const stdinPrompt = lastUserMessage(env.model, 1);
+      expect(Buffer.byteLength(stdinPrompt, 'utf8')).toBeLessThanOrEqual(
+        INLINE_REVIEW_MAX_CONTENT_BYTES + 4096,
+      );
+      expect(stdinPrompt).toContain('内容因行数/字节上限被截断');
+      expect(stdinPrompt).toContain('字节上限约束');
+      const stdinEmbedded = stdinPrompt.split('\n').filter((line) => line.includes(hugeLine));
+      expect(stdinEmbedded.length).toBeGreaterThan(0);
+      expect(stdinEmbedded.length).toBeLessThan(40);
+    } finally {
+      env.storage.close();
+    }
+  });
+
+  it('classifies storage/database, programming and I/O failures separately', async () => {
+    const env = setupReview('review-error-classify', [
+      { content: reviewJson({ file: 'a.ts' }) },
+      { content: reviewJson({ file: 'a.ts' }) },
+      { content: reviewJson({ file: 'a.ts' }) },
+      { content: reviewJson({ file: 'a.ts' }) },
+    ]);
+    try {
+      const file = writeText(env.base.root, 'a.ts', 'const a = 1;\n');
+      const originalCreate = env.storage.reviews.create;
+      const originalAppend = env.storage.sessions.appendMessage;
+
+      env.storage.reviews.create = async () => {
+        throw new StorageError('模拟数据库写入失败', 'io_error');
+      };
+      const storageError = await captureError(() =>
+        env.runner.run({ paths: [file], cwd: env.base.root }),
+      );
+      expect(storageError).toBeInstanceOf(ReviewError);
+      expect((storageError as ReviewError).code).toBe('storage_error');
+      expect((storageError as ReviewError).exitCode).toBe(2);
+      expect((storageError as ReviewError).message).toContain('审查存储失败');
+
+      env.storage.reviews.create = async () => {
+        throw Object.assign(new Error('SQLITE_BUSY: database is locked'), {
+          name: 'SqliteError',
+          code: 'SQLITE_BUSY',
+        });
+      };
+      const dbError = await captureError(() =>
+        env.runner.run({ paths: [file], cwd: env.base.root }),
+      );
+      expect((dbError as ReviewError).code).toBe('storage_error');
+
+      env.storage.reviews.create = async () => {
+        throw new TypeError('undefined is not a function');
+      };
+      const programmingError = await captureError(() =>
+        env.runner.run({ paths: [file], cwd: env.base.root }),
+      );
+      expect(programmingError).toBeInstanceOf(ReviewError);
+      expect((programmingError as ReviewError).code).toBe('internal_error');
+      expect((programmingError as ReviewError).exitCode).toBe(2);
+      expect((programmingError as ReviewError).message).toContain('审查内部错误');
+
+      env.storage.reviews.create = originalCreate;
+      env.storage.sessions.appendMessage = async () => {
+        throw new StorageError('模拟会话持久化失败', 'conflict');
+      };
+      const sendStorageError = await captureError(() =>
+        env.runner.run({ paths: [file], cwd: env.base.root }),
+      );
+      expect(sendStorageError).toBeInstanceOf(ReviewError);
+      expect((sendStorageError as ReviewError).code).toBe('storage_error');
+      env.storage.sessions.appendMessage = originalAppend;
+
+      writeText(env.base.root, 'blocker', 'not a directory');
+      const ioRunner = createReviewRunner({
+        storage: env.storage,
+        context: env.context,
+        llm: new ScriptedChatModel([{ content: reviewJson({ file: 'a.ts' }) }]),
+        reportDir: path.join(env.base.root, 'blocker'),
+      });
+      const ioError = await captureError(() =>
+        ioRunner.run({ paths: [file], cwd: env.base.root }),
+      );
+      expect(ioError).toBeInstanceOf(ReviewError);
+      expect((ioError as ReviewError).code).toBe('io_error');
+      expect((ioError as ReviewError).exitCode).toBe(2);
+      expect((ioError as ReviewError).message).toContain('审查执行失败');
+    } finally {
+      env.storage.close();
+    }
+  });
+
+  it('classifies TaskError codes from failed model runs (finishReason=error)', async () => {
+    const env = setupReview('review-task-error-classify', [
+      {
+        error: Object.assign(new Error('SQLITE_BUSY: database is locked'), {
+          name: 'SqliteError',
+          code: 'SQLITE_BUSY',
+        }),
+      },
+      { error: new TypeError('undefined is not a function') },
+      { error: Object.assign(new Error('permission denied'), { code: 'EACCES', syscall: 'open' }) },
+      { error: new StorageError('记录不存在', 'not_found') },
+      {
+        error: new LLMError({
+          code: 'not_found',
+          status: 404,
+          retryable: false,
+          message: '模型或接口不存在（HTTP 404）：请检查模型名与 base_url。',
+        }),
+      },
+    ]);
+    try {
+      const file = writeText(env.base.root, 'a.ts', 'const a = 1;\n');
+      const expected: Array<{ code: string; prefix: string }> = [
+        { code: 'storage_error', prefix: '审查存储失败' },
+        { code: 'internal_error', prefix: '审查内部错误' },
+        { code: 'io_error', prefix: '审查执行失败' },
+        { code: 'storage_error', prefix: '审查存储失败' },
+        { code: 'model_error', prefix: '审查模型运行失败' },
+      ];
+      for (const [index, expectation] of expected.entries()) {
+        const error = await captureError(() =>
+          env.runner.run({ paths: [file], cwd: env.base.root }),
+        );
+        expect(error).toBeInstanceOf(ReviewError);
+        expect((error as ReviewError).code).toBe(expectation.code);
+        expect((error as ReviewError).exitCode).toBe(2);
+        expect((error as ReviewError).message).toContain(expectation.prefix);
+        expect(env.model.calls).toHaveLength(index + 1);
+      }
     } finally {
       env.storage.close();
     }

@@ -9,8 +9,12 @@ import {
 import type { ChatModelPort } from '../llm/model.js';
 import type { ContextManager } from '../context/manager.js';
 import type { EnvInput } from '../command/env.js';
-import { MAX_FILE_BYTES } from '../files/binary.js';
-import { readFile } from '../files/read-file.js';
+import {
+  READ_MAX_BYTES,
+  READ_MAX_LINES,
+  READ_MAX_LINE_CHARS,
+  readFile,
+} from '../files/read-file.js';
 import type { ReadTracker } from '../files/read-tracker.js';
 import type { MemoryService } from '../memory/service.js';
 import { createPermissionEngine, type PermissionEngine } from '../permissions/engine.js';
@@ -20,7 +24,12 @@ import type { Storage } from '../storage/index.js';
 import type { ToolDef } from '../tools/types.js';
 import { createBuiltinTools } from '../tools/builtin.js';
 import type { Workspace } from '../workspace/workspace.js';
-import { ReviewError } from './errors.js';
+import {
+  classifyReviewFailure,
+  classifyReviewFailureCode,
+  REVIEW_FAILURE_PREFIX,
+  ReviewError,
+} from './errors.js';
 import {
   buildInlineReviewPrompt,
   buildPerFileFailureSummary,
@@ -103,8 +112,16 @@ export interface ReviewRunner {
 }
 
 const REVIEW_TOOL_BASE = ['list_dir', 'glob', 'grep', 'read_file', 'memory_search'] as const;
-const STDIN_MAX_LINES = 2000;
-const STDIN_MAX_LINE_CHARS = 2000;
+
+/**
+ * Inline review prompt content budget: same dual caps as `read_file`
+ * (2000 lines / 64 KiB, 2000 chars per line). Bigger inputs are safely
+ * truncated with an explicit note instead of embedding multiple MB into the
+ * first model call.
+ */
+export const INLINE_REVIEW_MAX_LINES = READ_MAX_LINES;
+export const INLINE_REVIEW_MAX_LINE_CHARS = READ_MAX_LINE_CHARS;
+export const INLINE_REVIEW_MAX_CONTENT_BYTES = READ_MAX_BYTES;
 
 /** Formats stdin text with 1-based line numbers, matching read_file's caps. */
 function formatStdinContent(stdin: string): { content: string; truncated: boolean } {
@@ -116,23 +133,55 @@ function formatStdinContent(stdin: string): { content: string; truncated: boolea
     allLines.pop();
   }
   const total = allLines.length;
-  const shown = allLines.slice(0, STDIN_MAX_LINES);
+  const formattedLines: string[] = [];
+  let usedBytes = 0;
   let lineTruncated = false;
-  const formatted = shown.map((raw, index) => {
+  let cappedByLines = false;
+  let cappedByBytes = false;
+  for (let index = 0; index < total; index += 1) {
+    if (index >= INLINE_REVIEW_MAX_LINES) {
+      cappedByLines = true;
+      break;
+    }
+    const raw = allLines[index] ?? '';
     let line = raw;
-    if (line.length > STDIN_MAX_LINE_CHARS) {
-      line = `${line.slice(0, STDIN_MAX_LINE_CHARS)}… [该行过长，已截断，原长度 ${String(raw.length)} 字符]`;
+    if (line.length > INLINE_REVIEW_MAX_LINE_CHARS) {
+      line = `${line.slice(0, INLINE_REVIEW_MAX_LINE_CHARS)}… [该行过长，已截断，原长度 ${String(raw.length)} 字符]`;
       lineTruncated = true;
     }
-    return `${String(index + 1).padStart(4, ' ')} | ${line}`;
-  });
-  const cappedByLines = total > STDIN_MAX_LINES;
-  const footer = cappedByLines
-    ? `\n（已截断：仅显示前 ${String(STDIN_MAX_LINES)} 行，共 ${String(total)} 行）`
-    : '';
+    const formatted = `${String(index + 1).padStart(4, ' ')} | ${line}`;
+    const formattedBytes = Buffer.byteLength(formatted, 'utf8') + (formattedLines.length > 0 ? 1 : 0);
+    if (formattedLines.length === 0 && formattedBytes > INLINE_REVIEW_MAX_CONTENT_BYTES) {
+      // Defensive guard if the line/byte caps ever change: clip the first line
+      // so the prompt always stays within the byte budget.
+      const budget = Math.max(0, INLINE_REVIEW_MAX_CONTENT_BYTES - 80);
+      const clipped = Buffer.from(formatted, 'utf8').subarray(0, budget).toString('utf8');
+      formattedLines.push(`${clipped}… [输出超过 ${String(INLINE_REVIEW_MAX_CONTENT_BYTES)} 字节上限，已截断]`);
+      usedBytes = INLINE_REVIEW_MAX_CONTENT_BYTES;
+      lineTruncated = true;
+      cappedByBytes = index + 1 < total;
+      break;
+    }
+    if (usedBytes + formattedBytes > INLINE_REVIEW_MAX_CONTENT_BYTES) {
+      cappedByBytes = true;
+      break;
+    }
+    formattedLines.push(formatted);
+    usedBytes += formattedBytes;
+  }
+  const footerParts: string[] = [];
+  if (total > formattedLines.length) {
+    footerParts.push(`仅显示前 ${String(formattedLines.length)} 行，共 ${String(total)} 行`);
+    if (cappedByBytes) {
+      footerParts.push(`受 ${String(INLINE_REVIEW_MAX_CONTENT_BYTES)} 字节上限约束`);
+    } else if (cappedByLines) {
+      footerParts.push(`受 ${String(INLINE_REVIEW_MAX_LINES)} 行上限约束`);
+    }
+  }
+  const footer = footerParts.length > 0 ? `\n（已截断：${footerParts.join('；')}）` : '';
   return {
-    content: `${formatted.join('\n')}${footer}`,
-    truncated: cappedByLines || lineTruncated,
+    content: `${formattedLines.join('\n')}${footer}`,
+    truncated: cappedByLines || cappedByBytes || lineTruncated,
   };
 }
 
@@ -240,7 +289,7 @@ function readReviewFileContent(input: {
       'permission_denied',
     );
   }
-  const result = readFile(input.workspace, { path: input.file }, { maxBytes: MAX_FILE_BYTES });
+  const result = readFile(input.workspace, { path: input.file }, { maxBytes: INLINE_REVIEW_MAX_CONTENT_BYTES });
   if (!result.ok) {
     if (/不支持|二进制|PDF|图片|编码/.test(result.content)) {
       throw new ReviewError(result.content, 'unsupported_file');
@@ -347,11 +396,14 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
         if (error instanceof ReviewError) {
           throw error;
         }
-        throw new ReviewError(
-          `审查模型运行失败：${error instanceof Error ? error.message : String(error)}`,
-          'model_error',
-          { cause: error },
-        );
+        const message = error instanceof Error ? error.message : String(error);
+        const failure = classifyReviewFailure(error);
+        if (failure !== undefined) {
+          throw new ReviewError(`${REVIEW_FAILURE_PREFIX[failure]}：${message}`, failure, {
+            cause: error,
+          });
+        }
+        throw new ReviewError(`审查模型运行失败：${message}`, 'model_error', { cause: error });
       }
     };
     const assertOk = (result: Awaited<ReturnType<typeof send>>): void => {
@@ -359,6 +411,16 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
         throw new ReviewError('审查已取消', 'cancelled');
       }
       if (result.finishReason === 'error') {
+        const failure =
+          result.error?.source === 'storage'
+            ? 'storage_error'
+            : classifyReviewFailureCode(result.error?.code);
+        if (failure !== undefined) {
+          throw new ReviewError(
+            `${REVIEW_FAILURE_PREFIX[failure]}：${result.error?.message ?? '未知错误'}`,
+            failure,
+          );
+        }
         throw new ReviewError(
           `审查模型运行失败：${result.error?.message ?? '未知错误'}`,
           'model_error',
@@ -798,9 +860,10 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
         if (request.signal?.aborted) {
           throw new ReviewError('审查已取消', 'cancelled', { cause: error });
         }
+        const failure = classifyReviewFailure(error) ?? 'internal_error';
         throw new ReviewError(
-          `审查执行失败：${error instanceof Error ? error.message : String(error)}`,
-          'io_error',
+          `${REVIEW_FAILURE_PREFIX[failure]}：${error instanceof Error ? error.message : String(error)}`,
+          failure,
           { cause: error },
         );
       }
