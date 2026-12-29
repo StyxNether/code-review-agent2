@@ -1,6 +1,6 @@
 # Design.md — code-review-agent2（`cra2`）
 
-> 本文描述目标形态与实现契约。交付文档为 `README.md` 与本文；`AGENTS.md` 与 `docs/PROGRESS.md` 为本地开发辅助文档（不入库）。
+> 本文描述目标形态与实现契约。交付文档为 `README.md` 与本文。
 
 平台环境：Windows + Git Bash（兼容 PowerShell / CMD）；Node.js ≥24（开发基线 24.19 LTS），pnpm workspace。
 

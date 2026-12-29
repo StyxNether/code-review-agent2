@@ -140,7 +140,7 @@ describe('cra2 config commands', () => {
   it('supports global --version and --help', async () => {
     const io = new FakeCliIo();
     expect(await runCli(['--version'], io)).toBe(0);
-    expect(io.stdoutText).toMatch(/^cra2 \d+\.\d+\.\d+/);
+    expect(io.stdoutText.trim()).toBe('cra2 1.0.0');
     const helpIo = new FakeCliIo();
     expect(await runCli(['--help'], helpIo)).toBe(0);
     expect(helpIo.stdoutText).toContain('cra2 review');
