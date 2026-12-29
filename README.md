@@ -6,7 +6,7 @@
 
 ## 功能
 
-- **编码会话**：流式对话；会话内模型切换（保留历史、按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；工具调用卡片；审批弹窗；计划（TODO）与状态栏；文件变更 diff 与回滚；会话历史/恢复/撤销；帮助面板
+- **编码会话**：流式对话（Markdown 代码块带行号与本地语法高亮）；会话内模型切换（保留历史、按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；工具调用卡片；审批弹窗；计划（TODO）与状态栏；文件变更 diff 与回滚；会话历史/恢复/撤销；帮助面板
 - **完整文件工具链**：`list_dir` / `glob` / `grep` / `read_file` / `write_file` / `edit_file` / `apply_patch` / `run_command` / `memory_search` / `remember` / `update_plan`
   - 覆盖任意文本型源码、脚本、配置以及 Markdown / JSON / JSONC / YAML / TOML / XML / CSV 等
   - 编码探测（UTF-8 BOM / UTF-16 / UTF-32 / GB18030 等回退），写入保留原编码、BOM 与换行风格
@@ -54,6 +54,7 @@ pnpm cra2            # 启动本地服务并打开浏览器（Web 为主）
 
 - **首次引导**：无配置启动自动进入向导（预设、key 与存储方式、默认模型、可选连通测试），完成后进入会话
 - **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；会话内可切换模型（保留历史，并按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
+- **Markdown 与代码块**：安全渲染（禁止 raw HTML 与危险链接）；fenced 代码块保留行号与语言标识，并由本地打包的 `highlight.js`/`lowlight` 进行语法高亮（仅注册常用语言：JS/TS/JSX/TSX/JSON/Python/Bash/Shell/SQL/YAML/CSS/HTML/XML/Markdown/C/C++/Java/Go/Rust；未知或未注册语言回退纯文本；明/暗主题配色自适应；无 CDN/外链、无内联脚本/样式）
 - **代码审查**：审查页输入路径或粘贴代码，或选择目录执行项目级审查；默认静态审查，可显式开启命令执行；查看分级 findings 并导出 Markdown/JSON（与 CLI 共用同一结构化结果）
 - **文件 / 记忆 / 设置**：文件浏览与只读查看；项目/用户记忆查看、编辑、隔离候选确认；供应商、模型、思考挡位、模型级 temperature、上下文窗口、最大输出、工具/图像能力、默认权限、上下文阈值、命令超时等（设置页含“预设模型库”一键添加经典供应商/模型、“从供应商刷新模型”查询已保存供应商的 `/models` 并仅合并缺失模型为字符串简写、可撤销；引导页展示选中模型的参数摘要；设置保存仅提交与初始快照相比改动的字段，不落盘 schema 默认值，避免遮蔽 `CRA2_EXEC_TIMEOUT` 等环境变量回退）
 

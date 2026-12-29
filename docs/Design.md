@@ -329,7 +329,7 @@ interface ToolResult {
 ### 6.6 命令执行子系统
 
 - **Shell 探测**（启动时探测并缓存，作为环境快照下发）：
-  - Windows：优先 Git Bash（`bash.exe`，从 `git --exec-path`/常见安装路径探测），否则 `pwsh`/`powershell`，否则 `cmd.exe`；
+  - Windows：优先 Git Bash（`bash.exe`，先按 PATH 中 `git.exe` 推导安装根目录的 `bin\bash.exe`/`usr\bin\bash.exe`，再探测常见安装路径，跳过 `Windows\System32\bash.exe` 与 WindowsApps 等 WSL/Store 别名），否则 `pwsh`/`powershell`，否则 `cmd.exe`；
   - POSIX：`$SHELL`/`bash`/`sh`；
   - 每次 `run_command` 记录所用 shell、cwd、退出码、耗时。
 - **执行**：使用 `spawn(shell, [...])` 非交互模式（bash `-lc` 带超时外部控制 / pwsh `-NoProfile -NonInteractive -Command` / cmd `/d /s /c`）；不将用户/模型字符串拼接进 Node 参数字符串再走 shell 之外的二次解释（但命令本身必须是 shell 语法以支持管道/重定向）。
@@ -588,7 +588,7 @@ interface MemoryEntry {
 
 - 只绑定 `127.0.0.1`（不监听 0.0.0.0）；随机端口（默认，或 `--port` 指定）。
 - 启动生成随机 secret；打印一次性 URL `http://127.0.0.1:<port>/?token=<secret>`；Web 用 token 换取 HttpOnly、SameSite=Strict cookie；所有 `/api/*` 校验 cookie 或 `Authorization: Bearer`；`/api/health` 可免鉴权但只返回极简信息。
-- 校验 `Origin`/`Host`（仅允许本机来源）；CSP 严格（`default-src 'self'`、禁止 inline script/外链，开发模式例外）；模型生成的 Markdown 经 `remark` + `rehype-sanitize` 渲染，禁止 raw HTML/危险链接；前端不使用 `dangerouslySetInnerHTML`。
+- 校验 `Origin`/`Host`（仅允许本机来源）；CSP 严格（`default-src 'self'`、禁止 inline script/外链，开发模式例外）；模型生成的 Markdown 经 `remark` + `rehype-sanitize` 渲染，禁止 raw HTML/危险链接；前端不使用 `dangerouslySetInnerHTML`；代码块语法高亮使用本地打包的 `highlight.js`/`lowlight`（按需注册常用语言、输出 React 元素 token、React 文本转义），不引入 CDN、外链脚本或内联脚本/样式，语言标识仅接受安全字符集 token（高亮语法仅按已注册语言白名单解析，未知语言回退纯文本）。
 - 路径操作永远经 Workspace 解析；不接受前端传入的任意绝对路径绕过授权（workspace 选择是显式高权限操作，由本地启动/用户操作触发）。
 - 不记录/回显 API key；日志脱敏；错误信息掩码 `sk-*`。凭证文件经审批读取后，内容可暂留进程内存供模型推理，但持久化事件/数据库/审批预览/diff/artifacts 必须对凭证值掩码脱敏。
 
@@ -700,7 +700,7 @@ interface EphemeralEvent<T = unknown> {
 
 - 布局：左侧（工作区切换、会话列表/搜索、新建会话、审查入口、设置、帮助）；主区（对话/审查/文件视图）；右侧面板（计划 TODO、工具时间线、变更文件/diff、用量与缓存命中、上下文 epoch/压缩信息；v1 固定展开，无可折叠控制）。
 - **首次启动引导（onboarding）**：无配置时 `GET /api/bootstrap` 返回 `needsOnboarding`，Web 自动进入向导：选择预设供应商（预览该预设的 Base URL、经典模型与参数/API Key 获取链接）→ 输入 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型（展示上下文窗口/最大输出/工具/图像/思考挡位等参数摘要）→ 可选连通测试 → 完成并进入会话。
-- 对话：流式 Markdown（安全渲染、代码块带语言类名与行号；v1 未做语法高亮与 `文件:行号` 点击跳转）；工具卡片（工具名、参数摘要、状态、耗时、结果截断预览；完整输出落盘 artifacts，Web 暂未提供下载入口）；过程叙述与最终回答视觉分层；错误可读。
+- 对话：流式 Markdown（安全渲染、代码块带语言类名、行号与本地打包语法高亮：常用语言 token 以 React 元素节点渲染、多行 token 保持行对齐、未知/未注册语言回退纯文本、明/暗主题变量配色；`文件:行号` 点击跳转尚未实现）；工具卡片（工具名、参数摘要、状态、耗时、结果截断预览；完整输出落盘 artifacts，Web 暂未提供下载入口）；过程叙述与最终回答视觉分层；错误可读。
 - 模型切换：对话顶部/侧栏模型选择器，切换调用 `PATCH /api/sessions/:id`（保留历史、显示 `session.model_changed`、按目标模型 `context_window` 重估有效预算并在需要时提示压缩）；不等同于新建会话。
 - 审批弹窗：**目的**（`purpose`）、命令/操作、风险原因（含 low/medium/high）、cwd、diff/文件预览、`本次允许` / `本会话允许同类` / `拒绝并说明`；多个 pending 队列；刷新/重连恢复；键盘可达；凭证值仅掩码展示。
 - 权限模式选择器：会话内可切换（切换需确认并记录，发 `permission.mode_changed`）；新建会话继承 `settings.json` 默认权限模式；显示当前模式；`full` 时仍提示凭证/工作区外门禁。
@@ -754,7 +754,7 @@ interface EphemeralEvent<T = unknown> {
 - **审查与 CLI 专项**：单一 `ReviewResult` 渲染 md/json、校验重试一次、`--per-file`、默认静态/`--allow-exec`、headless 审批 DENY、审查根与 POSIX 相对化、无配置退出 2；`cra2 uninstall` 默认确认值/运行服务拒绝/只清登记变量（临时目录测试）。
 - **API/SSE 专项**：durable seq 事务与唯一约束、`Last-Event-ID` 只重放 durable、ephemeral 无 seq；`clientMessageId` 幂等与 409、审批已处理 409、`PUT /api/config` key 语义、`PATCH /api/sessions/:id` 模型切换；onboarding bootstrap 标记；`POST /api/config/provider-models` 契约（模型目录查询、未知 provider/无 key/上游失败 envelope 与掩码）。
 - **模型目录与预设回归专项**：`listProviderModels` 假 HTTP（成功/401/5xx/超时/取消/畸形响应/密钥掩码，无真实网络）；9 个内置预设各取代表模型断言 `thinking`/`temperature`/`max_tokens`/`context_window` 的解析与请求体。
-- **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、审查页、设置、会话导出；Windows 可运行。
+- **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、Markdown 代码块本地高亮（token 类名、未知语言纯文本回退、代码内脚本不执行）、审查页、设置、会话导出；Windows 可运行。
 - **评测（eval）**：`cra2 eval` 读取 `eval/cases/*.json`（严格校验的声明式用例：任务、内联输入文件、脚本化模型响应、预期断言：JSON 结构、文件变更、findings 命中；trace 检查：工具调用约束、模型调用上限/无重复循环、审批请求/允许/拒绝与 headless 自动拒绝、max_rounds 收尾前缀事件与收尾调用禁用工具、关键提示消息内容、模型调用内容、逐文件独立会话数；契约：ReviewResult 严格 schema 与单一结果渲染、durable 事件 envelope/payload schema、tool.started/completed 一一配对；成本/缓存：tokens、cached tokens（未知不写 0）、cacheHitRate、耗时）；用真实 core + 确定性脚本化假模型执行，评测框架不发起网络请求（用例为可信配置，review 输入路径限制在临时工作区内；`request.allowExec` 仅用于 review 用例（默认 false），开启后按 `permissionMode`/headless 规则在临时工作区执行命令；agent 用例使用完整工具集（不读取 `allowExec`），命令受 `permissionMode`/`headless`/`approvalPolicy` 约束，cwd 限定临时工作区）；每用例默认 30s 超时中止；输出 JSON/Markdown 报告，失败用例退出码 1，用例文件/参数/重复 id 错误退出码 2；LLM Rubric 仅作可选非 CI 工具（v1 未接入）。
 - 质量门禁：`pnpm -r typecheck`、`pnpm -r lint`、`pnpm -r test` 全绿；禁止空测试集；提交前自测。
 - **pnpm 原生依赖构建**：pnpm 11 默认不执行依赖构建脚本；须在 `pnpm-workspace.yaml` 显式允许 `better-sqlite3`、`@vscode/ripgrep` 等原生依赖（pnpm 11 实际配置键为 `allowBuilds`，对应旧版 `onlyBuiltDependencies`），否则安装后二进制不可用；干净安装（`pnpm install --frozen-lockfile`）与构建演练已验证。
