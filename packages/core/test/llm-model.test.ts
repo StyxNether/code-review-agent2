@@ -159,6 +159,32 @@ describe('createModel request body (fake HTTP)', () => {
     });
   });
 
+  it('uses resolved maxOutputTokens as the default output cap and lets options override it', async () => {
+    const defaulted = fakeFetch(() => completionResponse('ok'));
+    const model = createModel(baseResolved({ maxOutputTokens: 4096 }), { fetch: defaulted.fetch });
+    await model.invoke(basicMessages);
+    const body = defaulted.requests[0]!.body;
+    expect(body.max_tokens ?? body.max_completion_tokens).toBe(4096);
+
+    const overridden = fakeFetch(() => completionResponse('ok'));
+    const modelWithOption = createModel(baseResolved({ maxOutputTokens: 4096 }), {
+      fetch: overridden.fetch,
+      maxTokens: 512,
+    });
+    await modelWithOption.invoke(basicMessages);
+    const overriddenBody = overridden.requests[0]!.body;
+    expect(overriddenBody.max_tokens ?? overriddenBody.max_completion_tokens).toBe(512);
+
+    const probing = fakeFetch(() => completionResponse('pong'));
+    const result = await probe(baseResolved({ reasoning: true, maxOutputTokens: 4096 }), {
+      fetch: probing.fetch,
+    });
+    expect(result.status).toBe('ok');
+    const probeBody = probing.requests[0]!.body;
+    expect(probeBody.max_tokens).toBeUndefined();
+    expect(probeBody.max_completion_tokens).toBeUndefined();
+  });
+
   it('omits temperature for reasoning models unless a per-model override exists', async () => {
     const noOverride = fakeFetch(() => completionResponse('ok'));
     const reasoningModel = createModel(

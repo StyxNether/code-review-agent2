@@ -239,13 +239,65 @@ describe('config write DTOs', () => {
       name: 'Kimi',
       base_url: 'https://api.moonshot.cn/v1',
       env_var: 'CRA2_MOONSHOT_API_KEY',
+      description: 'Kimi / Moonshot 官方 OpenAI 兼容 API',
+      api_key_url: 'https://platform.moonshot.cn/console/api-keys',
       models: [
         { name: 'kimi-k2.6', thinking: { selected: 'off', levels: ['off', 'on'] } },
-        { name: 'kimi-k3', thinking: { selected: 'high', levels: ['low', 'high'] }, thinking_note: 'always-on' },
+        {
+          name: 'kimi-k3',
+          thinking: { selected: 'high', levels: ['low', 'high'] },
+          thinking_note: 'always-on',
+          context_window: 1_048_576,
+          max_output_tokens: 131_072,
+          supports_tools: true,
+          supports_vision: true,
+        },
       ],
       thinking_note: 'k3 always-on',
     });
     expect(preset.models).toHaveLength(2);
+    expect(preset.models[1]?.context_window).toBe(1_048_576);
     expect(ProviderPresetSchema.safeParse({ ...preset, models: [] }).success).toBe(false);
+    expect(
+      ProviderPresetSchema.safeParse({ ...preset, api_key_url: 'javascript:alert(1)' }).success,
+    ).toBe(false);
+    expect(
+      ProviderPresetSchema.safeParse({ ...preset, docs_url: 'ftp://example.test/docs' }).success,
+    ).toBe(false);
+  });
+
+  it('validates optional model metadata fields on model entries', () => {
+    const withMetadata = {
+      default: 'DeepSeek/deepseek-flash',
+      providers: [
+        {
+          name: 'DeepSeek',
+          base_url: 'https://api.deepseek.com',
+          models: [
+            {
+              name: 'deepseek-flash',
+              temperature: 0.2,
+              thinking: { selected: 'off', levels: ['off', 'low', 'high'] },
+              context_window: 1_048_576,
+              max_output_tokens: 393_216,
+              supports_tools: true,
+              supports_vision: true,
+            },
+          ],
+        },
+      ],
+    };
+    expect(ModelsConfigSchema.safeParse(withMetadata).success).toBe(true);
+    const invalidContext = structuredClone(withMetadata);
+    invalidContext.providers[0]!.models[0]!.context_window = 0;
+    expect(ModelsConfigSchema.safeParse(invalidContext).success).toBe(false);
+    const fractionalOutput = structuredClone(withMetadata);
+    fractionalOutput.providers[0]!.models[0]!.max_output_tokens = 12.5;
+    expect(ModelsConfigSchema.safeParse(fractionalOutput).success).toBe(false);
+    const invalidFlag = structuredClone(withMetadata) as unknown as {
+      providers: Array<{ models: Array<Record<string, unknown>> }>;
+    };
+    invalidFlag.providers[0]!.models[0]!.supports_tools = 'yes';
+    expect(ModelsConfigSchema.safeParse(invalidFlag).success).toBe(false);
   });
 });

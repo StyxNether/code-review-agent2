@@ -59,6 +59,12 @@ export interface ResolvedModel {
   thinking?: string;
   /** Explicit per-model temperature override; undefined means apply default policy. */
   temperature?: number;
+  /** Model metadata hints resolved from the model entry or matching preset. */
+  contextWindow?: number;
+  /** Optional default output-token cap passed to the model client. */
+  maxOutputTokens?: number;
+  supportsTools?: boolean;
+  supportsVision?: boolean;
   /** Whether the model is reasoning/thinking-capable (affects default temperature). */
   reasoning: boolean;
   keySource: 'inline' | 'env' | 'legacy';
@@ -393,15 +399,24 @@ class ConfigServiceImpl implements ConfigService {
     }
     const entryObject = modelEntryObject(entry);
     const presetModel = findPresetModel(providerName, modelName);
+    // Preset hints only fill fields for legacy shorthand string entries; an
+    // object entry is explicit, so clearing thinking/max_output_tokens in the
+    // UI is not silently overridden by the preset.
+    const presetDefaults = typeof entry === 'string' ? presetModel : undefined;
     const thinking =
       overrides.thinking?.trim() ||
       entryObject?.thinking?.selected ||
-      presetModel?.thinking?.selected;
+      presetDefaults?.thinking?.selected;
     const reasoning =
       entryObject?.thinking !== undefined ||
-      presetModel?.thinking !== undefined ||
+      presetDefaults?.thinking !== undefined ||
       isReasoningModelName(modelName) ||
       isExplicitThinkingEnabled(overrides.thinking);
+    const temperature = entryObject?.temperature ?? presetDefaults?.temperature;
+    const contextWindow = entryObject?.context_window ?? presetDefaults?.context_window;
+    const maxOutputTokens = entryObject?.max_output_tokens ?? presetDefaults?.max_output_tokens;
+    const supportsTools = entryObject?.supports_tools ?? presetDefaults?.supports_tools;
+    const supportsVision = entryObject?.supports_vision ?? presetDefaults?.supports_vision;
     return {
       provider: provider.name,
       model: modelName,
@@ -409,7 +424,11 @@ class ConfigServiceImpl implements ConfigService {
       baseUrl: provider.base_url,
       apiKey: key.apiKey,
       ...(thinking !== undefined && thinking !== '' ? { thinking } : {}),
-      ...(entryObject?.temperature !== undefined ? { temperature: entryObject.temperature } : {}),
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+      ...(supportsTools !== undefined ? { supportsTools } : {}),
+      ...(supportsVision !== undefined ? { supportsVision } : {}),
       reasoning,
       keySource: key.source,
       ...(key.envVar !== undefined ? { envVar: key.envVar } : {}),
@@ -554,6 +573,19 @@ class ConfigServiceImpl implements ConfigService {
       baseUrl,
       apiKey: key.apiKey,
       ...(thinking !== undefined && thinking !== '' ? { thinking } : {}),
+      ...(presetModel?.temperature !== undefined ? { temperature: presetModel.temperature } : {}),
+      ...(presetModel?.context_window !== undefined
+        ? { contextWindow: presetModel.context_window }
+        : {}),
+      ...(presetModel?.max_output_tokens !== undefined
+        ? { maxOutputTokens: presetModel.max_output_tokens }
+        : {}),
+      ...(presetModel?.supports_tools !== undefined
+        ? { supportsTools: presetModel.supports_tools }
+        : {}),
+      ...(presetModel?.supports_vision !== undefined
+        ? { supportsVision: presetModel.supports_vision }
+        : {}),
       reasoning,
       keySource: key.source,
       ...(key.envVar !== undefined ? { envVar: key.envVar } : {}),

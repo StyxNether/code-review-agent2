@@ -273,7 +273,7 @@ describe('model resolution and priority', () => {
       env: { CRA2_OPENAI_API_KEY: 'sk-openai-env' },
     });
     expect(explicitProvider.resolveModel({ provider: 'OpenAI' })).toMatchObject({
-      model: 'gpt-5',
+      model: 'gpt-6-astra',
       baseUrl: 'https://api.openai.com/v1',
     });
     expect(explicitProvider.resolveModel({ modelRef: 'Kimi/kimi-k3' })).toBeNull();
@@ -416,6 +416,79 @@ describe('model resolution and priority', () => {
     const reasoning = service.resolveModel({ modelRef: 'Local/gpt-5' });
     expect(reasoning?.reasoning).toBe(true);
     expect(reasoning?.temperature).toBe(0.4);
+  });
+
+  it('exposes optional model metadata from entries and presets on ResolvedModel', () => {
+    const service = createService();
+    service.writeModels({
+      default: 'DeepSeek/deepseek-flash',
+      providers: [
+        {
+          name: 'DeepSeek',
+          base_url: 'https://api.deepseek.com',
+          api_key: 'sk-deepseek',
+          models: [
+            {
+              name: 'deepseek-flash',
+              context_window: 512_000,
+              max_output_tokens: 8_192,
+              supports_tools: true,
+              supports_vision: false,
+            },
+            {
+              name: 'deepseek-v4-pro',
+              context_window: 1_048_576,
+              max_output_tokens: 16_384,
+              supports_tools: false,
+            },
+          ],
+        },
+        {
+          name: 'Kimi',
+          base_url: 'https://api.moonshot.cn/v1',
+          api_key: 'sk-kimi',
+          models: ['kimi-k3', { name: 'kimi-k2.6' }],
+        },
+        {
+          name: 'Custom',
+          base_url: 'https://custom.test/v1',
+          api_key: 'sk-custom',
+          models: ['plain-model'],
+        },
+      ],
+    });
+    const entryMetadata = service.resolveModel();
+    expect(entryMetadata).toMatchObject({
+      modelRef: 'DeepSeek/deepseek-flash',
+      contextWindow: 512_000,
+      maxOutputTokens: 8_192,
+      supportsTools: true,
+      supportsVision: false,
+    });
+    // Object entries are explicit: omitted metadata is not backfilled from the preset.
+    const explicitObject = service.resolveModel({ modelRef: 'DeepSeek/deepseek-v4-pro' });
+    expect(explicitObject).toMatchObject({
+      contextWindow: 1_048_576,
+      maxOutputTokens: 16_384,
+      supportsTools: false,
+    });
+    expect(explicitObject?.supportsVision).toBeUndefined();
+    const clearedObject = service.resolveModel({ modelRef: 'Kimi/kimi-k2.6' });
+    expect(clearedObject?.thinking).toBeUndefined();
+    expect(clearedObject?.maxOutputTokens).toBeUndefined();
+    expect(clearedObject?.contextWindow).toBeUndefined();
+    // Legacy shorthand string entries inherit preset hints.
+    const stringEntry = service.resolveModel({ modelRef: 'Kimi/kimi-k3' });
+    expect(stringEntry).toMatchObject({
+      thinking: 'high',
+      contextWindow: 1_048_576,
+      maxOutputTokens: 131_072,
+      supportsTools: true,
+      supportsVision: true,
+    });
+    const custom = service.resolveModel({ modelRef: 'Custom/plain-model' });
+    expect(custom?.contextWindow).toBeUndefined();
+    expect(custom?.maxOutputTokens).toBeUndefined();
   });
 
   it('rejects corrupt models.json instead of silently falling back', () => {
@@ -618,6 +691,47 @@ describe('onboarding', () => {
     expect(service.needsOnboarding()).toBe(false);
     const snapshot = service.getSnapshot();
     expect(JSON.stringify(snapshot)).not.toContain('sk-onboarding-secret');
+  });
+
+  it('preserves submitted model parameter metadata in models.json and the snapshot', async () => {
+    const service = createService();
+    await service.completeOnboarding({
+      ...onboardingBase,
+      provider: {
+        ...onboardingBase.provider,
+        models: [
+          {
+            name: 'deepseek-flash',
+            thinking: { selected: 'off', levels: ['off', 'high'] },
+            context_window: 1_048_576,
+            max_output_tokens: 393_216,
+            supports_tools: true,
+            supports_vision: true,
+          },
+          { name: 'deepseek-v4-pro' },
+        ],
+      },
+    });
+    const loaded = loadModels(service.paths);
+    expect(loaded.models?.providers[0]?.models[0]).toMatchObject({
+      name: 'deepseek-flash',
+      context_window: 1_048_576,
+      max_output_tokens: 393_216,
+      supports_tools: true,
+      supports_vision: true,
+    });
+    const viewModel = service.getSnapshot().models?.providers[0]?.models[0];
+    expect(viewModel).toMatchObject({
+      name: 'deepseek-flash',
+      context_window: 1_048_576,
+      max_output_tokens: 393_216,
+    });
+    expect(service.resolveModel()).toMatchObject({
+      contextWindow: 1_048_576,
+      maxOutputTokens: 393_216,
+      supportsTools: true,
+      supportsVision: true,
+    });
   });
 
   it('stores env keys through env writer/registry and omits key from models.json', async () => {

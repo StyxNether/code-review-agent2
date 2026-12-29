@@ -5,6 +5,7 @@ import {
   ConfigError,
   PROVIDER_PRESETS,
   findPreset,
+  findPresetModel,
   legacyProviderEnvVar,
   maskApiKey,
   maskSecretsInText,
@@ -87,8 +88,8 @@ describe('provider env var naming', () => {
 });
 
 describe('provider presets', () => {
-  it('contains the 8 presets from Design §5.4 and validates against the protocol schema', () => {
-    expect(PROVIDER_PRESETS).toHaveLength(8);
+  it('contains the built-in presets and validates against the protocol schema', () => {
+    expect(PROVIDER_PRESETS).toHaveLength(9);
     expect(PROVIDER_PRESETS.map((preset) => preset.name)).toEqual([
       'DeepSeek',
       'Kimi',
@@ -98,6 +99,7 @@ describe('provider presets', () => {
       'Z.ai API',
       'BigModel Coding',
       'BigModel API',
+      'OpenRouter',
     ]);
     for (const preset of PROVIDER_PRESETS) {
       expect(ProviderPresetSchema.safeParse(preset).success).toBe(true);
@@ -105,6 +107,8 @@ describe('provider presets', () => {
       expect(preset.env_var).toBe(providerEnvVar(preset.name));
       expect(findPreset(preset.id)).toBe(preset);
       expect(findPreset(preset.name)).toBe(preset);
+      expect(preset.description).toBeTruthy();
+      expect(preset.api_key_url).toMatch(/^https:\/\//);
     }
     expect(findPreset('deepseek')?.base_url).toBe('https://api.deepseek.com');
     expect(findPreset('kimi')?.base_url).toBe('https://api.moonshot.cn/v1');
@@ -118,6 +122,36 @@ describe('provider presets', () => {
       'https://open.bigmodel.cn/api/coding/paas/v4',
     );
     expect(findPreset('bigmodel-api')?.base_url).toBe('https://open.bigmodel.cn/api/paas/v4');
+    expect(findPreset('openrouter')?.base_url).toBe('https://openrouter.ai/api/v1');
+    expect(providerEnvVar('OpenRouter')).toBe('CRA2_OPENROUTER_API_KEY');
+  });
+
+  it('carries classic model metadata hints (context/output/capabilities)', () => {
+    const deepseekFlash = findPresetModel('deepseek', 'deepseek-flash');
+    expect(deepseekFlash).toMatchObject({
+      context_window: 1_048_576,
+      max_output_tokens: 393_216,
+      supports_tools: true,
+      supports_vision: true,
+    });
+    const openrouterClaude = findPresetModel('openrouter', 'anthropic/claude-sonnet-5.5');
+    expect(openrouterClaude).toMatchObject({
+      context_window: 1_000_000,
+      max_output_tokens: 128_000,
+      supports_tools: true,
+    });
+    for (const preset of PROVIDER_PRESETS) {
+      for (const model of preset.models) {
+        for (const value of [model.context_window, model.max_output_tokens]) {
+          if (value !== undefined) {
+            expect(Number.isInteger(value)).toBe(true);
+            expect(value).toBeGreaterThan(0);
+          }
+        }
+        if (model.supports_tools !== undefined) expect(typeof model.supports_tools).toBe('boolean');
+        if (model.supports_vision !== undefined) expect(typeof model.supports_vision).toBe('boolean');
+      }
+    }
   });
 
   it('prefills thinking levels matching each provider capability', () => {
