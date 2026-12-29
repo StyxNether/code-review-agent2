@@ -6,7 +6,7 @@
 
 ## 功能
 
-- **编码会话**：流式对话；会话内模型切换（保留历史、重估预算）；工具调用卡片；审批弹窗；计划（TODO）与状态栏；文件变更 diff 与回滚；会话历史/恢复/撤销；帮助面板
+- **编码会话**：流式对话；会话内模型切换（保留历史、按当前全局预算重估上下文预算）；工具调用卡片；审批弹窗；计划（TODO）与状态栏；文件变更 diff 与回滚；会话历史/恢复/撤销；帮助面板
 - **完整文件工具链**：`list_dir` / `glob` / `grep` / `read_file` / `write_file` / `edit_file` / `apply_patch` / `run_command` / `memory_search` / `remember` / `update_plan`
   - 覆盖任意文本型源码、脚本、配置以及 Markdown / JSON / JSONC / YAML / TOML / XML / CSV 等
   - 编码探测（UTF-8 BOM / UTF-16 / UTF-32 / GB18030 等回退），写入保留原编码、BOM 与换行风格
@@ -53,7 +53,7 @@ pnpm cra2            # 启动本地服务并打开浏览器（Web 为主）
 ### Web
 
 - **首次引导**：无配置启动自动进入向导（预设、key 与存储方式、默认模型、可选连通测试），完成后进入会话
-- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；会话内可切换模型（保留历史并重估预算）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
+- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；会话内可切换模型（保留历史，并按当前全局预算重估上下文预算）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
 - **代码审查**：审查页输入路径或粘贴代码，或选择目录执行项目级审查；默认静态审查，可显式开启命令执行；查看分级 findings 并导出 Markdown/JSON（与 CLI 共用同一结构化结果）
 - **文件 / 记忆 / 设置**：文件浏览与只读查看；项目/用户记忆查看、编辑、隔离候选确认；供应商、模型、思考挡位、模型级 temperature、默认权限、上下文阈值、命令超时等（设置保存仅提交与初始快照相比改动的字段，不落盘 schema 默认值，避免遮蔽 `CRA2_EXEC_TIMEOUT` 等环境变量回退）
 
@@ -95,7 +95,7 @@ cra2 eval --cases-dir <dir>     # 指定评测用例目录（默认仓库 eval/c
 cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 ```
 
-评测框架不发起网络请求：使用真实 `@cra2/core`（会话/存储/权限/上下文/审查/运行器）配合 `eval/cases/*.json` 中的确定性脚本化 `ChatModelPort` 响应执行。每个用例声明内联输入文件/任务、脚本化模型步骤与预期断言，覆盖：findings 命中与 JSON 结构、`ReviewResult` 严格 schema 与单结果渲染（含校验失败重试一次与重试提示内容）、逐文件隔离审查（独立会话与文件提示）、Agent 工具 trace（工具调用约束、无重复/无死循环、模型调用上限、收尾调用禁用工具）、审批允许/拒绝/headless 自动拒绝、`max_rounds` 无工具收尾与前缀事件、durable 事件契约与 `tool.started/completed` 一一配对，以及 tokens / cached tokens（未知保持未知不写 0）/ 缓存命中率 / 耗时报告。评测用例属于可信配置（`--cases-dir`/`--fixture` 可载入外部 JSON）；review 输入路径被限制在临时工作区内，声明 `allowExec` 的 agent 用例会按权限模式在临时工作区执行本地命令；每用例默认 30 秒超时中止。失败用例退出码 1，参数或用例文件错误退出码 2。
+评测框架不发起网络请求：使用真实 `@cra2/core`（会话/存储/权限/上下文/审查/运行器）配合 `eval/cases/*.json` 中的确定性脚本化 `ChatModelPort` 响应执行。每个用例声明内联输入文件/任务、脚本化模型步骤与预期断言，覆盖：findings 命中与 JSON 结构、`ReviewResult` 严格 schema 与单结果渲染（含校验失败重试一次与重试提示内容）、逐文件隔离审查（独立会话与文件提示）、Agent 工具 trace（工具调用约束、无重复/无死循环、模型调用上限、收尾调用禁用工具）、审批允许/拒绝/headless 自动拒绝、`max_rounds` 无工具收尾与前缀事件、durable 事件契约与 `tool.started/completed` 一一配对，以及 tokens / cached tokens（未知保持未知不写 0）/ 缓存命中率 / 耗时报告。评测用例属于可信配置（`--cases-dir`/`--fixture` 可载入外部 JSON）；review 输入路径被限制在临时工作区内，review 用例可通过 `request.allowExec` 开启 `run_command`（按 `permissionMode`/headless 规则执行）；agent 用例使用完整工具集（不读取 `allowExec`），命令工具受 `permissionMode`/`headless`/`approvalPolicy` 约束、cwd 限定在临时工作区；每用例默认 30 秒超时中止。失败用例退出码 1，参数或用例文件错误退出码 2。
 
 ## 工具与权限
 
@@ -141,7 +141,7 @@ cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 
 ### 演示视频建议脚本（≤ 1 分钟）
 
-1. `pnpm install && pnpm build` → `pnpm cra2` 启动本地服务并打开浏览器：展示首次 Web 引导（预设、掩码 key、默认模型、可选连通测试）。
+1. `pnpm install && pnpm build` → `pnpm cra2` 启动本地服务并打开浏览器：展示首次 Web 引导（预设、掩码 key、默认模型、可选连通测试；若本机已有 `~/.cra2` 配置，可临时将 `CRA2_HOME` 指向空的本地目录后再启动以进入引导）。
 2. 添加工作区并新建会话 → 发送“创建 hello.txt 并写入内容” → 展示流式回答、工具卡片与审批弹窗（目的 / 操作 / 风险原因 / diff）→ 允许写入。
 3. 在右侧面板查看变更 diff 并回滚/撤销，或查看上下文用量与缓存命中率。
 4. 打开“代码审查”页：路径留空直接审查整个工作区（或输入 `buggy.py`）→ 展示 findings、严重级别过滤与 Markdown/JSON 报告。
@@ -152,10 +152,10 @@ cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 
 ### 备份包准备步骤
 
-在仓库根目录执行（压缩包写到上一级目录；也可以在上一级执行 `git -C code-review-agent2 archive --format=zip --prefix=code-review-agent2/ -o "<学号姓名>.zip" HEAD`）：
+在仓库根目录执行（压缩包写到上一级目录；把 `STUDENT_ID_NAME` 替换为按课程要求命名的学号姓名——仅用于本机文件名，不要写入仓库）：
 
 ```bash
-git archive --format=zip --prefix=code-review-agent2/ -o "../<学号姓名>.zip" HEAD
+git archive --format=zip --prefix=code-review-agent2/ -o "../STUDENT_ID_NAME.zip" HEAD
 ```
 
 - `git archive` 只打包已跟踪的源码、测试、配置与文档，自动排除 `node_modules/`、`out/`、`.git/`、`.env*`、本地数据目录（`~/.cra2` / `CRA2_HOME`）与 `*.pptx` 等未入库文件，通常远小于 200 MB。

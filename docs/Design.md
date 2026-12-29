@@ -63,7 +63,7 @@
 | `chat` REPL 多轮对话 | Web 会话聊天（流式、工具卡片、审批弹窗） |
 | `/help` | Web 帮助面板（快捷键、工具、权限与操作说明） |
 | `/clear` | 新建会话（清空当前视图） |
-| `/change model` | 会话内模型切换：`PATCH /api/sessions/:id` 接受 `modelRef`（保留历史、发 `session.model_changed`、重估上下文预算）；UI 模型选择器 |
+| `/change model` | 会话内模型切换：`PATCH /api/sessions/:id` 接受 `modelRef`（保留历史、发 `session.model_changed`、按当前全局预算重估上下文预算）；UI 模型选择器 |
 | `/setting` | Web 设置页（供应商、模型、思考挡位、默认权限、上下文阈值、命令超时） |
 | `/save`、`/load`、`/delete`、`/resume` | 会话列表/保存/重命名/删除/恢复；未完成会话启动后自动恢复（`interrupted`，不自动重发） |
 | `/undo` | 撤销上一 turn（追加 `turn.undone`，按快照恢复该 turn 的文件变更，见 §11.2） |
@@ -183,7 +183,7 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
 - 校验规则（延续原项目并保持向后兼容）：provider 名非空、不含 `/`、唯一；`base_url` 非空；`models` 非空、模型名非空且不重复；`default` 必须引用存在的供应商+模型；`thinking.levels` 去重非空、`selected` 为 `off` 或在 `levels` 中；模型对象支持可选 `temperature`（覆盖默认值，见 §5.4）；解析优先级 `--model/--provider` > `models.json` default > 环境变量回退。
 - `settings.json`：**用户配置的唯一真源**（不设 SQLite `settings` 表）；含 `permissionMode` 默认值、`rounds`（默认/上限，供 H2 兼容）、`memory.enabled`、`compaction` 阈值、`command.timeoutMs` 等。读写均先经 Zod 严格校验（未知字段拒绝）；写入采用临时文件 + 原子替换并保留备份；损坏/非法时回退默认值并报告错误，不静默覆盖。配置模块基于调用方注入的 `appHome`/`env` 解析 `dataDir` 与 `CRA2_*` 并注入其余 core 模块；不读进程环境全局或硬编码 `~/.cra2` 路径。
 - 环境变量（`CRA2_` 前缀，支持回退读取旧 `CRA_` 仅用于导入/过渡）：
-  - `CRA2_<PROVIDER>_API_KEY`（规则同原项目：大写、非字母数字转 `_`、非 ASCII 剥离；空 stem 用哈希短码）；回退链 `CRA2_<P>_API_KEY` → `CRA_<P>_API_KEY` → `SE_CodeAgent`（仅当未显式禁用导入）；
+  - `CRA2_<PROVIDER>_API_KEY`（预设沿用历史厂商名：`Kimi`→`CRA2_MOONSHOT_API_KEY`、`阿里云百炼`→`CRA2_DASHSCOPE_API_KEY`、`Z.ai`→`CRA2_ZAI_API_KEY`、`BigModel`→`CRA2_ZHIPUAI_API_KEY`；自定义供应商规则同原项目：大写、非字母数字转 `_`、非 ASCII 剥离、空 stem 用哈希短码）；回退链 `CRA2_<P>_API_KEY` → `CRA_<P>_API_KEY` → `SE_CodeAgent`（仅当未显式禁用导入）；
   - `CRA2_HOME`、`CRA2_MODEL`、`CRA2_BASE_URL`、`CRA2_EXEC_TIMEOUT`（**单位秒**，沿用旧版语义）、`CRA2_MAX_CONTEXT_TOKENS`、`CRA2_PORT`。
 - 命令超时优先级：工具调用 `timeout_ms` > `settings.json` `command.timeoutMs` > `CRA2_EXEC_TIMEOUT × 1000` > 默认 `120000ms`（上限 `600000ms`）。
 - Key 存储：明文 `models.json` 或环境变量二选一；环境变量存储写入 `~/.cra2/env-vars.json` 登记（记录变量名与设置时间，不记录值），卸载/清理只清登记项；写入前覆盖保护（默认不覆盖非本程序所设变量）。CLI 的 OS 持久化实现：Windows 通过 PowerShell `[Environment]::SetEnvironmentVariable(..., 'User')` 写用户环境变量；POSIX 在用户 shell 配置文件（`~/.zshrc`/`~/.bashrc`/`~/.profile`）维护 `# >>> cra2 managed env >>>` 托管块；新开终端生效。配置 API 永不回传 key 明文（仅掩码）。
@@ -191,7 +191,7 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
 
 ### 5.2 模型客户端
 
-- `@langchain/openai` 的 `ChatOpenAI` 兼容层，封装为 `createModel(resolved)`：`temperature` 仅对非推理模型默认 `0.2`（推理/思考模型按供应商能力省略或覆盖，并允许模型级 `temperature?`，见 §5.4；以锁定版 `ChatOpenAI` 行为为准，用假 HTTP 测试验证）；`timeout=60s`、`max_retries=3`（SDK 建连期重试）、`stream_usage=true`；`thinking` 挡位映射沿用下表（§5.4 与旧项目 `thinking.py` 的语义兼容；经 LangChain 的 `modelKwargs` 作为请求体顶层字段发送——JS OpenAI SDK 没有 Python SDK `extra_body` 的合并语义，线上请求体直接携带 `thinking`/`reasoning_effort`/`enable_thinking`/`thinking_budget` 等顶层字段）：`off/disabled` → `thinking.type="disabled"`；`none` → `reasoning_effort="none"`；`on` → `thinking.type="enabled"`；`minimal/low/medium/high` → `reasoning_effort=<level>`；`max` → effort high + thinking enabled；`enabled`/`enable-off` → `enable_thinking`；`budget:<n>` → `thinking_budget`；未知档位按 `{name: true}` 顶层字段发送）。
+- `@langchain/openai` 的 `ChatOpenAI` 兼容层，封装为 `createModel(resolved)`：`temperature` 仅对非推理模型默认 `0.2`（推理/思考模型按供应商能力省略或覆盖，并允许模型级 `temperature?`，见 §5.4；以锁定版 `ChatOpenAI` 行为为准，用假 HTTP 测试验证）；`timeout=60s`、`max_retries=3`（SDK 建连期重试）、`stream_usage=true`；`thinking` 挡位映射沿用下表（§5.4 与旧项目 `thinking.py` 的语义兼容；经 LangChain 的 `modelKwargs` 作为请求体顶层字段发送——JS OpenAI SDK 没有 Python SDK `extra_body` 的合并语义，线上请求体直接携带 `thinking`/`reasoning_effort`/`enable_thinking`/`thinking_budget` 等顶层字段）：`off/disabled` → `thinking.type="disabled"`；`none` → `reasoning_effort="none"`；`on` → `thinking.type="enabled"`；`minimal/low/medium/high` → `reasoning_effort=<level>`；`max` → effort high + thinking enabled；`enabled`/`enable-off` → `enable_thinking`；`budget:<n>` → `thinking_budget`；未知档位按 `{name: true}` 顶层字段透传，但与请求保留字段（如 `model`/`messages`/`temperature`/`tools` 等）冲突时抛出 `ThinkingLevelError` 拒绝）。
 - 供应商预设沿用原 8 家（DeepSeek、Kimi、OpenAI、阿里云百炼、Z.ai Coding、Z.ai API、BigModel Coding、BigModel API）+ 自定义；具体 base_url、预填模型与各供应商可关闭思考通道的说明见 §5.4；预设可改，`config test` 兜底。
 - 错误翻译：401/403 快速失败并给出 key 排查指引；429/5xx/网络超时按 SDK 重试；流式中途断开不重试；异常统一转 `LLMError`（`code/message/retryable`），不向 UI 泄露密钥；错误文本中的 `sk-` 等 token 掩码。
 
@@ -300,7 +300,7 @@ interface ToolResult {
 - 失败与回滚：提交中途失败（I/O 错误、并发修改、rename 失败）立即停止后续文件，使用快照**尽力回滚**已提交文件（不保证跨文件事务成功，回滚也可能失败）；结果结构化报告 `committed` / `rolledBack` / `failed` 文件清单、失败原因与恢复日志路径；回滚失败的文件保留日志供启动恢复或人工处理。
 - 启动恢复：core 存储初始化时扫描未完成（`pending`/部分提交）的 `patch_journal`，按日志执行恢复（优先回滚未完成提交，最小化半应用状态），记录恢复事件/审计；恢复在服务可用前完成。
 - 写操作走同一 per-path 锁，读追踪与 mtime/hash 校验在预校验前执行；失败均返回 `错误：…`。
-- fixtures：`patches/` 覆盖 Add/Update/Delete/Move、`@@` 上下文、`*** End of File`、多文件正常提交、提交中途失败回滚（模拟 I/O 错误）、进程崩溃后 journal 恢复、越界/凭证路径拒绝。
+- 测试：在测试文件内联构造补丁（不依赖外部 fixture 目录），覆盖 Add/Update/Delete/Move、`@@` 上下文、`*** End of File`、无锚点纯新增拒绝、多文件正常提交、提交中途失败回滚（模拟 I/O 错误）、进程崩溃后 journal 恢复、越界/凭证路径拒绝。
 
 通用规则：
 
@@ -407,7 +407,7 @@ interface Approval {
 
 - **固定前缀**：system + tools + 早期历史；**正常调用**不得改写已发送消息的文本/顺序/序列化形式，也不得增删/修改 system 或工具定义。会话恢复从数据库按 seq 原样重建（仅用已存字节），不重新生成/重排。
 - **收尾例外（finalization exception）**：达最大工具轮次（§10.2）时，允许**一次**不带工具的最终模型调用用于收尾；这是前缀不变式的唯一例外，须记录 `cache.prefix_changed` 事件，`reason='max_rounds_finalize'`，携带新的 `staticPrefixFingerprint` 与 `requestPrefixFingerprint`（ctx epoch 不变）。除该例外外，正常调用永不改变 system/tools。
-- **动态尾部**：`<agent_status>`（cwd、shell、计划 TODO、工具调用计数、预算/轮次、未决审批提示）、`<memory_context>`（召回记忆，带 id/来源/有效期）、`<environment>`（会话首条，含 OS/工具可用性/工作区 git 分支与状态）；均以内部角色消息（`role: user` 或带 `internal` 标记的等价通道，遵循所用 provider 的 Chat Template）追加，**不修改 system**。每次注入的消息按注入时的字面内容持久化（见 §8.2、§11.1）。
+- **动态尾部**：`<agent_status>`（cwd、计划 TODO、工具调用计数、rounds/上下文 token、未决审批提示、可选 note）、`<memory_context>`（召回记忆，带 id/来源/有效期）、`<environment>`（会话首条：OS/平台、cwd/workspaceRoot、可用 shell；渲染器同时支持 tools/gitBranch/gitStatus/now，v1 服务端未采集，可由调用方通过 `environment` 注入）；均以内部角色消息（`role: user` 或带 `internal` 标记的等价通道，遵循所用 provider 的 Chat Template）追加，**不修改 system**。每次注入的消息按注入时的字面内容持久化（见 §8.2、§11.1）。
 - **不把时间戳/时钟放进 system**；需要时间时作为动态消息尾部追加。
 - **工具定义确定性**：`protocol.canonicalJson(schema)`；工具集合变化（不同角色/节点）只在会话/节点创建时确定，不中途增删（收尾例外除外）。
 - **前缀指纹**：
@@ -418,7 +418,7 @@ interface Approval {
 ### 8.2 历史、状态栏与上下文持久化
 
 - **历史只追加**；每一条注入消息（状态栏/记忆/环境/摘要）与普通消息一样按注入时的**字面内容**持久化到 `messages`，携带 `seq`、`kind`、`epoch` 与 `covers_seq` 范围（覆盖该注入所基于的 seq 区间）；旧行不可改写。`/undo` 不清除数据库记录，而是追加 `turn.undone` 事件/标记，下一次构建逻辑历史时跳过该 turn 的消息；若逻辑前缀因此变化（与上次请求的连续性被破坏），同时记录 `cache.prefix_changed`（`reason='undo'`）。
-- 状态栏由代码维护（非 LLM 自报）：计划来自 `update_plan`；工具计数由运行时递增；预算/轮次来自 middleware；git 状态在每轮开始/文件改动后采样（可节流）；每次状态变化时追加一条新的 `<agent_status>`（小尺寸，~150–300 tokens，`kind=internal_status`）。若状态消息累计超过阈值或压缩时，旧状态可被归档摘要替代（但不删除原行）。
+- 状态栏由代码维护（非 LLM 自报）：计划来自 `update_plan`；工具计数由运行时递增；rounds/上下文 token 来自 middleware 与最近 usage；未决审批数来自持久化审批；每次状态变化时追加一条新的 `<agent_status>`（小尺寸，~150–300 tokens，`kind=internal_status`）。v1 不采样 git 状态（渲染器预留字段，可由调用方注入）。若状态消息累计超过阈值或压缩时，旧状态可被归档摘要替代（但不删除原行）。
 - 记忆召回：会话开始时注入 pinned 项目/用户记忆摘要（确定性选择，硬上限 ≤1.5k tokens，见 §9.4，`kind=internal_memory`）；每轮用户消息后按查询检索相关记忆并追加 `<memory_context>`（`kind=internal_memory`）；同一轮工具循环中不重复注入（除非显式 `memory_search`）；不修改历史中的旧记忆块。
 - **Context epoch 与压缩**：每个会话的上下文 epoch 从 `0` 开始，每次压缩 `+1`。token 预算默认 `CRA2_MAX_CONTEXT_TOKENS=100000`（以最近响应真实 usage 为准，估算作辅助）。当上次 input+output 达到 80% 阈值时，在下一次调用前触发一次压缩：
   1. 生成归档式摘要（覆盖旧轮次：目标/约束/决策/已完成/未决/失败与原因/文件路径/记忆 id）：core 的 `createLlmSummarizer` 以 `ChatModelPort` 做一次无工具调用（超时/取消可中止）；server 组合根按**会话当前模型**解析（模型切换后下一次压缩生效），CLI `review` 组合根传入本次审查模型；模型不可用/异常/空输出时回退确定性折叠并记录 `onSummaryFallback` 诊断（不静默）。**摘要 token 上限 4000**（超出截断并标注）；
@@ -572,7 +572,7 @@ interface MemoryEntry {
 ### 11.2 会话生命周期
 
 - 新建/选择 workspace；会话标题可自动生成/重命名；会话列表/搜索/归档/删除（删除级联清理并确认）。
-- 模型切换：`PATCH /api/sessions/:id` 接受 `modelRef`，**保留历史**，发 `session.model_changed` 事件，并按新模型的上下文能力重估上下文预算（必要时在下一次调用前触发压缩），不重写旧消息。
+- 模型切换：`PATCH /api/sessions/:id` 接受 `modelRef`，**保留历史**，发 `session.model_changed` 事件，并按当前全局预算（`CRA2_MAX_CONTEXT_TOKENS` 或会话覆盖；v1 无 per-model 上下文窗口元数据，作为后续项）重估上下文预算（预算变化时写入会话并返回 `reEvaluatedBudget`；必要时在下一次调用前触发压缩），不重写旧消息。
 - 自动保留：每次消息/事件写入即持久化；进程重启后可恢复未完成 run（标记 `interrupted`，不自动重发请求）；pending approvals 按过期/取消处理（不自动放行）。服务运行期间（数据目录存在存活 `server.lock`）CLI 只读命令（`cra2 sessions`、`cra2 review`）不会执行启动恢复，避免破坏活动 run 与待审批；无存活服务时 CLI 打开存储仍正常执行恢复（见 §14）。
 - Undo：作废上一个 turn（逻辑提示词视图跳过该 turn 消息 + 追加 `turn.undone` 事件）；若逻辑前缀变化则发 `cache.prefix_changed`（`reason='undo'`）；该 turn 的文件变更按 `file_snapshots` 恢复（需确认）；不物理删除历史与事件。
 - 导出：`GET /api/sessions/:id/export?format=md|json` 与 Web 导出（含工具摘要、用量、findings）；导入仅支持本应用导出格式（可选）。
@@ -603,7 +603,7 @@ interface MemoryEntry {
 | `POST /api/config/test` | 供应商连通自检（probe；`cra2 config test` 复用同一 core probe） |
 | `GET/POST /api/workspaces` | 列/添加工作区（添加校验目录存在） |
 | `GET/POST /api/sessions` | 会话列表/新建 |
-| `GET/PATCH/DELETE /api/sessions/:id` | 查看；`PATCH` 接受 `{title?, modelRef?, permissionMode?, archived?}`（模型切换保留历史、发 `session.model_changed`、重估预算；权限切换发 `permission.mode_changed`；归档时触发一次会话摘要记忆提取，见 §9.3）；删除 |
+| `GET/PATCH/DELETE /api/sessions/:id` | 查看；`PATCH` 接受 `{title?, modelRef?, permissionMode?, archived?}`（模型切换保留历史、发 `session.model_changed`、按当前全局预算重估预算；权限切换发 `permission.mode_changed`；归档时触发一次会话摘要记忆提取，见 §9.3）；删除 |
 | `POST /api/sessions/:id/messages` | body `{text, clientMessageId}`；`clientMessageId` 幂等去重；已有活动 Run 返回 409；返回 `{runId, userMessageSeq}` |
 | `POST /api/sessions/:id/cancel` | 取消当前 run |
 | `POST /api/sessions/:id/undo` | 作废上一 turn（追加 `turn.undone`；文件快照恢复需确认） |
@@ -696,13 +696,13 @@ interface EphemeralEvent<T = unknown> {
 - 布局：左侧（工作区切换、会话列表/搜索、新建会话、审查入口、设置、帮助）；主区（对话/审查/文件视图）；右侧面板（计划 TODO、工具时间线、变更文件/diff、用量与缓存命中、上下文 epoch/压缩信息；v1 固定展开，无可折叠控制）。
 - **首次启动引导（onboarding）**：无配置时 `GET /api/bootstrap` 返回 `needsOnboarding`，Web 自动进入向导：选择预设供应商 → 输入 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型 → 可选连通测试 → 完成并进入会话。
 - 对话：流式 Markdown（安全渲染、代码块带语言类名与行号；v1 未做语法高亮与 `文件:行号` 点击跳转）；工具卡片（工具名、参数摘要、状态、耗时、结果截断预览；完整输出落盘 artifacts，Web 暂未提供下载入口）；过程叙述与最终回答视觉分层；错误可读。
-- 模型切换：对话顶部/侧栏模型选择器，切换调用 `PATCH /api/sessions/:id`（保留历史、显示 `session.model_changed`、重估预算并在需要时提示压缩）；不等同于新建会话。
+- 模型切换：对话顶部/侧栏模型选择器，切换调用 `PATCH /api/sessions/:id`（保留历史、显示 `session.model_changed`、按当前全局预算重估并在需要时提示压缩）；不等同于新建会话。
 - 审批弹窗：**目的**（`purpose`）、命令/操作、风险原因（含 low/medium/high）、cwd、diff/文件预览、`本次允许` / `本会话允许同类` / `拒绝并说明`；多个 pending 队列；刷新/重连恢复；键盘可达；凭证值仅掩码展示。
 - 权限模式选择器：会话内可切换（切换需确认并记录，发 `permission.mode_changed`）；新建会话继承 `settings.json` 默认权限模式；显示当前模式；`full` 时仍提示凭证/工作区外门禁。
 - 变更/回滚：每轮变更文件列表 + 统一 diff；撤销该轮（基于 `file_snapshots` 恢复/补偿）需确认（对应 `/undo`）。
 - 审查页：输入路径/粘贴代码/选目录；默认静态审查（可显式开启执行）；结果显示为按文件/严重级别过滤的 findings 列表；查看同一结构化结果的 Markdown/JSON 导出；一键进入修复会话。
 - 文件页：树浏览 + 只读查看（含编码/行号提示）+ 变更对比。
-- 记忆页：项目/用户记忆分组，默认选中第一个工作区（`scope=all` + 该项目 `projectId`，同时展示用户记忆与项目记忆；可切换工作区，清空项目筛选时仅显示用户记忆）；搜索（FTS5）、查看来源/证据/有效期/状态、编辑/删除/新增；隔离候选（quarantined）高亮待确认；FTS/镜像状态。
+- 记忆页：项目/用户记忆分组，默认选中第一个工作区（`scope=all` + 该项目 `projectId`，同时展示用户记忆与项目记忆；可切换工作区，清空项目筛选时仅显示用户记忆）；搜索（FTS5）、查看来源/证据/有效期/状态、编辑/删除/新增；隔离候选（quarantined）高亮待确认；页头说明 SQLite+FTS5 真源与 Markdown 只读镜像，搜索结果显示检索模式（FTS/LIKE）、命中数、token 与省略数（v1 未提供镜像状态查询）。
 - 设置：供应商/模型/思考挡位、模型级 temperature、key 存储（明文/环境变量，key 仅掩码）、默认权限、上下文阈值、命令超时、数据目录说明、导入旧 `~/.cra` 配置；写入前校验并提示结果。设置保存按与初始快照的差异生成稀疏 patch，仅写入显式改动字段——不会把 schema 默认 `command.timeoutMs` 等落盘，从而保持 `CRA2_EXEC_TIMEOUT` 等环境变量回退有效。
 - 用量：会话/运行 token、缓存命中率、调用次数、耗时、逐调用指纹与 epoch；按模型拆分。
 - 帮助（原 `/help`）：快捷键、工具清单、权限模式与审批说明、会话/导出/撤销操作。
@@ -749,7 +749,7 @@ interface EphemeralEvent<T = unknown> {
 - **审查与 CLI 专项**：单一 `ReviewResult` 渲染 md/json、校验重试一次、`--per-file`、默认静态/`--allow-exec`、headless 审批 DENY、审查根与 POSIX 相对化、无配置退出 2；`cra2 uninstall` 默认确认值/运行服务拒绝/只清登记变量（临时目录测试）。
 - **API/SSE 专项**：durable seq 事务与唯一约束、`Last-Event-ID` 只重放 durable、ephemeral 无 seq；`clientMessageId` 幂等与 409、审批已处理 409、`PUT /api/config` key 语义、`PATCH /api/sessions/:id` 模型切换；onboarding bootstrap 标记。
 - **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、审查页、设置、会话导出；Windows 可运行。
-- **评测（eval）**：`cra2 eval` 读取 `eval/cases/*.json`（严格校验的声明式用例：任务、内联输入文件、脚本化模型响应、预期断言：JSON 结构、文件变更、findings 命中；trace 检查：工具调用约束、模型调用上限/无重复循环、审批请求/允许/拒绝与 headless 自动拒绝、max_rounds 收尾前缀事件与收尾调用禁用工具、关键提示消息内容、模型调用内容、逐文件独立会话数；契约：ReviewResult 严格 schema 与单一结果渲染、durable 事件 envelope/payload schema、tool.started/completed 一一配对；成本/缓存：tokens、cached tokens（未知不写 0）、cacheHitRate、耗时）；用真实 core + 确定性脚本化假模型执行，评测框架不发起网络请求（用例为可信配置，review 输入路径限制在临时工作区内；极少数声明 allowExec 的自定义用例可在临时工作区执行本地命令）；每用例默认 30s 超时中止；输出 JSON/Markdown 报告，失败用例退出码 1，用例文件/参数/重复 id 错误退出码 2；LLM Rubric 仅作可选非 CI 工具（v1 未接入）。
+- **评测（eval）**：`cra2 eval` 读取 `eval/cases/*.json`（严格校验的声明式用例：任务、内联输入文件、脚本化模型响应、预期断言：JSON 结构、文件变更、findings 命中；trace 检查：工具调用约束、模型调用上限/无重复循环、审批请求/允许/拒绝与 headless 自动拒绝、max_rounds 收尾前缀事件与收尾调用禁用工具、关键提示消息内容、模型调用内容、逐文件独立会话数；契约：ReviewResult 严格 schema 与单一结果渲染、durable 事件 envelope/payload schema、tool.started/completed 一一配对；成本/缓存：tokens、cached tokens（未知不写 0）、cacheHitRate、耗时）；用真实 core + 确定性脚本化假模型执行，评测框架不发起网络请求（用例为可信配置，review 输入路径限制在临时工作区内；`request.allowExec` 仅用于 review 用例（默认 false），开启后按 `permissionMode`/headless 规则在临时工作区执行命令；agent 用例使用完整工具集（不读取 `allowExec`），命令受 `permissionMode`/`headless`/`approvalPolicy` 约束，cwd 限定临时工作区）；每用例默认 30s 超时中止；输出 JSON/Markdown 报告，失败用例退出码 1，用例文件/参数/重复 id 错误退出码 2；LLM Rubric 仅作可选非 CI 工具（v1 未接入）。
 - 质量门禁：`pnpm -r typecheck`、`pnpm -r lint`、`pnpm -r test` 全绿；禁止空测试集；提交前自测。
 - **pnpm 原生依赖构建**：pnpm 11 默认不执行依赖构建脚本；须在 `pnpm-workspace.yaml` 显式允许 `better-sqlite3`、`@vscode/ripgrep` 等原生依赖（pnpm 11 实际配置键为 `allowBuilds`，对应旧版 `onlyBuiltDependencies`），否则安装后二进制不可用；干净安装（`pnpm install --frozen-lockfile`）与构建演练已验证。
 
