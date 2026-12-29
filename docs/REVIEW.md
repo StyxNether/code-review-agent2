@@ -516,7 +516,7 @@ H2 在 H1 侧的主要风险集中在 **P0-2（类型/契约命名）** 与 **P1
 
 **收尾**
 - [x] 全量门禁绿（typecheck / lint / test 503 passed / build / test:e2e 3 passed / eval 9/9 / 离线安装通过）
-- [ ] `docs/PROGRESS.md` 与 `docs/REVIEW.md` 已更新；commit 已推送；向用户输出总结与下一轮提示词
+- [x] `docs/PROGRESS.md` 与 `docs/REVIEW.md` 已更新；整改 commit 已推送 `origin/main`（`abba14f` 及收尾提交）；向用户输出总结与下一轮提示词
 
 ---
 
