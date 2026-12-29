@@ -18,6 +18,8 @@ const memory = {
   content: '使用 pnpm 管理依赖。',
   evidence: ['file:package.json'],
   status: 'active',
+  origin: 'user',
+  quarantined: false,
   importance: 0.8,
   createdAt: '2026-12-29T10:00:00.000Z',
   updatedAt: '2026-12-29T10:00:00.000Z',
@@ -74,6 +76,17 @@ describe('memory entry schema', () => {
     expect(MemoryEntrySchema.safeParse({ ...memory, content: 'x'.repeat(1001) }).success).toBe(false);
     expect(MemoryEntrySchema.safeParse({ ...memory, importance: 1.2 }).success).toBe(false);
     expect(MemoryEntrySchema.safeParse({ ...memory, status: 'deleted' }).success).toBe(false);
+  });
+
+  it('supports archived entries, quarantine, origin, soft delete and requires evidence', () => {
+    expect(MemoryEntrySchema.safeParse({ ...memory, status: 'archived' }).success).toBe(true);
+    expect(MemoryEntrySchema.safeParse({ ...memory, origin: 'tool', quarantined: true }).success).toBe(true);
+    expect(
+      MemoryEntrySchema.safeParse({ ...memory, deletedAt: '2026-12-29T11:00:00.000Z' }).success,
+    ).toBe(true);
+    expect(MemoryEntrySchema.safeParse({ ...memory, evidence: [] }).success).toBe(false);
+    expect(MemoryEntrySchema.safeParse({ ...memory, origin: 'system' }).success).toBe(false);
+    expect(MemoryEntrySchema.safeParse({ ...memory, quarantined: 'no' }).success).toBe(false);
   });
 });
 

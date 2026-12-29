@@ -28,6 +28,8 @@ describe('tool registry', () => {
       'glob',
       'grep',
       'run_command',
+      'memory_search',
+      'remember',
     ]);
     expect(registry.has('read_file')).toBe(true);
     expect(registry.has('nope')).toBe(false);

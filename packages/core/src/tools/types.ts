@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import type { EnvInput } from '../command/env.js';
 import type { CommandRunner } from '../command/runner.js';
 import type { ReadTracker } from '../files/read-tracker.js';
+import type { MemoryPort } from '../memory/types.js';
 import type { PatchJournalStore } from '../storage/patch-journal.js';
 import type { SnapshotStore } from '../storage/snapshot-store.js';
 import type { Workspace } from '../workspace/workspace.js';
@@ -18,6 +19,10 @@ export interface ToolContext {
   snapshots?: SnapshotStore;
   patchJournals?: PatchJournalStore;
   commandRunner?: CommandRunner;
+  /** Memory service port used by memory_search / remember tools. */
+  memory?: MemoryPort;
+  /** Current project id for project-scoped memory operations. */
+  projectId?: string;
   /** Injected process environment for the default command runner. */
   env?: EnvInput;
   /** Timeout sources injected by the caller (settings + CRA2_EXEC_TIMEOUT). */

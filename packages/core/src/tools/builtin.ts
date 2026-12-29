@@ -4,6 +4,7 @@ import { applyPatch } from '../files/apply-patch.js';
 import { editFile } from '../files/edit-file.js';
 import { readFile } from '../files/read-file.js';
 import { writeFile } from '../files/write-file.js';
+import { createMemoryTools } from '../memory/tools.js';
 import { globFiles } from '../search/glob.js';
 import { grepFiles } from '../search/grep.js';
 import { listDir } from '../search/list-dir.js';
@@ -229,5 +230,6 @@ export function createBuiltinTools(): ToolDef<never>[] {
     globTool,
     grepTool,
     runCommandTool,
+    ...createMemoryTools(),
   ] as unknown as ToolDef<never>[];
 }
