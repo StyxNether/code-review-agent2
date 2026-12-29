@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {
   CallUsageRecordSchema,
   CallUsageSchema,
@@ -24,6 +25,11 @@ import { and, asc, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { makeId } from '../util/id.js';
 import type { StorageDatabase } from '../storage/database.js';
 import { StorageError } from '../storage/errors.js';
+import {
+  cleanupSessionArtifacts,
+  collectSessionArtifactCandidates,
+  type SessionArtifactCandidates,
+} from '../storage/session-artifacts.js';
 import {
   callUsageTable,
   contextSnapshotsTable,
@@ -317,8 +323,16 @@ export function validateEventPayload(type: DurableEventType, data: unknown): unk
   return parsed.data;
 }
 
+export interface SessionStoreOptions {
+  /** Observability sink for best-effort artifact cleanup failures after deletion. */
+  onArtifactCleanupError?: (info: { sessionId: string; path: string; error: unknown }) => void;
+}
+
 /** SQLite-backed session store. Writes are serialized through the single writer. */
-export function createSessionStore(database: StorageDatabase): SessionStore {
+export function createSessionStore(
+  database: StorageDatabase,
+  options: SessionStoreOptions = {},
+): SessionStore {
   const { orm, sqlite } = database;
 
   function selectSession(id: string): SessionRecord | undefined {
@@ -484,11 +498,14 @@ export function createSessionStore(database: StorageDatabase): SessionStore {
     },
 
     async deleteSession(id) {
-      return database.writeTransaction(() => {
+      const artifacts = await database.writeTransaction((): SessionArtifactCandidates | undefined => {
         const existing = selectSession(id);
         if (existing === undefined) {
-          return false;
+          return undefined;
         }
+        // Collect artifact references inside the transaction before their rows
+        // disappear; files are only removed after the DB commit succeeds.
+        const candidates = collectSessionArtifactCandidates(database, id);
         for (const table of [
           'messages',
           'turns',
@@ -504,8 +521,30 @@ export function createSessionStore(database: StorageDatabase): SessionStore {
           sqlite.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(id);
         }
         sqlite.prepare('DELETE FROM sessions WHERE id = ?').run(id);
-        return true;
+        return candidates;
       });
+      if (artifacts === undefined) {
+        return false;
+      }
+      // Best-effort cleanup after commit: a failed DB delete never touches
+      // files, and a stale file must not roll back the committed deletion.
+      // Diagnostic sink failures are isolated for the same reason.
+      const reportCleanupError = (artifactPath: string, error: unknown): void => {
+        try {
+          options.onArtifactCleanupError?.({ sessionId: id, path: artifactPath, error });
+        } catch {
+          // A broken diagnostic sink must not make the committed deletion reject.
+        }
+      };
+      try {
+        const cleanup = cleanupSessionArtifacts(database.dataDir, id, artifacts);
+        for (const failure of cleanup.errors) {
+          reportCleanupError(failure.path, failure.error);
+        }
+      } catch (error) {
+        reportCleanupError(path.join(database.dataDir, 'artifacts'), error);
+      }
+      return true;
     },
 
     async appendMessage(input) {

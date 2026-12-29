@@ -98,6 +98,9 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
     ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
     ...(options.envWriter !== undefined ? { envWriter: options.envWriter } : {}),
+    onArtifactCleanupError: ({ sessionId, path: artifactPath, error }) => {
+      logger.error(`会话 ${sessionId} 删除后 artifacts 清理失败（${artifactPath}）`, error);
+    },
   });
   const config = core.config;
   const storage = core.storage.current;

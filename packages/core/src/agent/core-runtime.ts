@@ -51,6 +51,8 @@ export interface CoreOptions {
   recoverOnOpen?: boolean;
   /** Optional storage factory override (H2 may inject its own SQLite adapter). */
   storage?: SqliteStorageFactory;
+  /** Observability sink for best-effort session artifact cleanup failures. */
+  onArtifactCleanupError?: StorageOptions['onArtifactCleanupError'];
 }
 
 export type PermissionEngineFactory = (
@@ -130,6 +132,9 @@ export async function createCore(options: CoreOptions): Promise<CoreRuntime> {
           dataDir: configuredDataDir,
           clock,
           ...(options.recoverOnOpen !== undefined ? { recoverOnOpen: options.recoverOnOpen } : {}),
+          ...(options.onArtifactCleanupError !== undefined
+            ? { onArtifactCleanupError: options.onArtifactCleanupError }
+            : {}),
           ...overrides,
         });
       return {

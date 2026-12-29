@@ -48,6 +48,11 @@ function openSessions(io: CliIo, deps: CliDeps): SessionCliResources {
     dataDir: config.paths.dataDir,
     ...(serverRunning ? { recoverOnOpen: false } : {}),
     ...(deps.clock !== undefined ? { clock: deps.clock } : {}),
+    onArtifactCleanupError: ({ sessionId, path: artifactPath, error }) => {
+      io.stderr(
+        `警告：会话 ${sessionId} 删除后 artifacts 清理失败（${artifactPath}）：${formatErrorMessage(error)}\n`,
+      );
+    },
   });
   try {
     const settingsResult = config.readSettings();

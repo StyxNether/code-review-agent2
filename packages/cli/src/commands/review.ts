@@ -135,6 +135,11 @@ export async function runReview(
     env: io.env,
     ...(serverRunning ? { recoverOnOpen: false } : {}),
     ...(deps.clock !== undefined ? { clock: deps.clock } : {}),
+    onArtifactCleanupError: ({ sessionId, path: artifactPath, error }) => {
+      io.stderr(
+        `警告：会话 ${sessionId} 删除后 artifacts 清理失败（${artifactPath}）：${formatErrorMessage(error)}\n`,
+      );
+    },
   });
   try {
     const storage = core.storage.current;
