@@ -25,6 +25,7 @@ import {
   type ChatMessageView,
   type ChatStreamState,
 } from '../state';
+import type { FileLinkTarget } from '../file-links';
 import { ApprovalModal, type ApprovalDecisionInput } from './ApprovalModal';
 import { EventStream } from './EventStream';
 import { Markdown } from './Markdown';
@@ -87,6 +88,7 @@ export interface ChatViewProps {
   sessionId: string;
   config: ConfigSnapshot;
   onSessionsChanged: () => Promise<void> | void;
+  onOpenFile?: (workspaceId: string, target: FileLinkTarget) => void;
   initialDraft?: string;
   onDraftConsumed?: () => void;
 }
@@ -95,6 +97,7 @@ export function ChatView({
   sessionId,
   config,
   onSessionsChanged,
+  onOpenFile,
   initialDraft,
   onDraftConsumed,
 }: ChatViewProps): ReactNode {
@@ -409,6 +412,13 @@ export function ChatView({
   );
   const usage = chat.usage ?? detail?.usage;
   const latestSnapshot = detail?.snapshots.at(-1);
+  const workspaceId = detail?.workspace?.id ?? detail?.session.workspaceId ?? '';
+  const handleFileLink =
+    onOpenFile === undefined
+      ? undefined
+      : (target: FileLinkTarget) => {
+          onOpenFile(workspaceId, target);
+        };
 
   if (loading) {
     return <div className="chat-view"><div className="loading">正在加载会话…</div></div>;
@@ -558,7 +568,7 @@ export function ChatView({
                 <div className="msg assistant" key={message.id} data-testid="message-assistant">
                   <div className="msg-role">助手</div>
                   <div className="bubble assistant">
-                    {message.content !== '' && <Markdown content={message.content} />}
+                    {message.content !== '' && <Markdown content={message.content} onFileLink={handleFileLink} />}
                     {message.toolCalls?.map((call) => (
                       <ToolCard
                         key={call.id}
@@ -581,7 +591,11 @@ export function ChatView({
                       <pre>{entry.reasoning}</pre>
                     </details>
                   )}
-                  {entry.text !== '' ? <Markdown content={entry.text} /> : <span className="muted">正在生成…</span>}
+                  {entry.text !== '' ? (
+                    <Markdown content={entry.text} onFileLink={handleFileLink} />
+                  ) : (
+                    <span className="muted">正在生成…</span>
+                  )}
                   <span className="cursor" aria-hidden="true">▍</span>
                 </div>
               </div>

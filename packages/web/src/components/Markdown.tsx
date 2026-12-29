@@ -1,4 +1,4 @@
-import { isValidElement, type ReactNode } from 'react';
+import { createContext, isValidElement, useContext, type ReactNode } from 'react';
 import bash from 'highlight.js/lib/languages/bash';
 import c from 'highlight.js/lib/languages/c';
 import cpp from 'highlight.js/lib/languages/cpp';
@@ -18,6 +18,8 @@ import { createLowlight } from 'lowlight';
 import rehypeSanitize from 'rehype-sanitize';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { parseFileLink, type FileLinkTarget } from '../file-links';
+import { FileLinkButton } from './FileLink';
 
 // Only a curated set of grammars is bundled: common web/config languages plus
 // the mainstream system languages, avoiding the full highlight.js payload.
@@ -113,6 +115,21 @@ interface HighlightAstNode {
   children?: unknown;
 }
 
+interface FileLinkEnvironment {
+  readonly onFileLink: (target: FileLinkTarget) => void;
+  readonly disabled: boolean;
+}
+
+const FileLinkContext = createContext<FileLinkEnvironment>({
+  onFileLink: () => undefined,
+  disabled: false,
+});
+
+const DISABLED_FILE_LINK_CONTEXT: FileLinkEnvironment = {
+  onFileLink: () => undefined,
+  disabled: true,
+};
+
 function safeHref(href: string | undefined): string | undefined {
   if (href === undefined) {
     return undefined;
@@ -131,7 +148,8 @@ function renderLink(href: string | undefined, children: ReactNode): ReactNode {
   }
   return (
     <a href={safe} target="_blank" rel="noopener noreferrer">
-      {children}
+      {/* Interactive buttons must not nest inside anchors: keep link children as plain code. */}
+      <FileLinkContext.Provider value={DISABLED_FILE_LINK_CONTEXT}>{children}</FileLinkContext.Provider>
     </a>
   );
 }
@@ -284,11 +302,20 @@ function renderLineContent(line: string, fragments: readonly LineFragment[] | un
   return fragments.map((fragment, index) => renderFragment(fragment, `${String(lineIndex)}-${String(index)}`));
 }
 
-function renderCode(className: string | undefined, children: ReactNode): ReactNode {
+function renderCode(
+  className: string | undefined,
+  children: ReactNode,
+  onFileLink: (target: FileLinkTarget) => void,
+  allowFileLinks: boolean,
+): ReactNode {
   const text = textOf(children);
   const language = extractLanguage(className);
   const isBlock = language !== '' || text.includes('\n');
   if (!isBlock) {
+    const target = allowFileLinks ? parseFileLink(text) : null;
+    if (target !== null) {
+      return <FileLinkButton text={text} target={target} source="chat" onOpen={onFileLink} />;
+    }
     return <code className={sanitizeCodeClassName(className)}>{children}</code>;
   }
   const codeText = text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
@@ -310,27 +337,41 @@ function renderCode(className: string | undefined, children: ReactNode): ReactNo
   );
 }
 
+function MarkdownCode({ className, children }: { className?: string; children?: ReactNode }): ReactNode {
+  const environment = useContext(FileLinkContext);
+  return renderCode(className, children, environment.onFileLink, !environment.disabled);
+}
+
 /**
  * Safe Markdown renderer: react-markdown outputs React elements (never raw
  * HTML / dangerouslySetInnerHTML); rehype-sanitize strips unsafe markup and
  * links are filtered to http(s)/mailto/relative targets. Fenced code blocks
  * render with per-line numbers and locally bundled syntax highlighting
- * (unknown languages fall back to plain text).
+ * (unknown languages fall back to plain text); inline code that parses as a
+ * workspace-relative `path[:line[-line]]` becomes a clickable file link.
  */
-export function Markdown({ content }: { content: string }): ReactNode {
+export function Markdown({
+  content,
+  onFileLink = () => undefined,
+}: {
+  content: string;
+  onFileLink?: (target: FileLinkTarget) => void;
+}): ReactNode {
   return (
     <div className="markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeSanitize]}
-        components={{
-          a: ({ href, children }) => renderLink(href, children),
-          pre: ({ children }) => <pre className="code-block">{children}</pre>,
-          code: ({ className, children }) => renderCode(className, children),
-        }}
-      >
-        {content}
-      </ReactMarkdown>
+      <FileLinkContext.Provider value={{ onFileLink, disabled: false }}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          rehypePlugins={[rehypeSanitize]}
+          components={{
+            a: ({ href, children }) => renderLink(href, children),
+            pre: ({ children }) => <pre className="code-block">{children}</pre>,
+            code: MarkdownCode,
+          }}
+        >
+          {content}
+        </ReactMarkdown>
+      </FileLinkContext.Provider>
     </div>
   );
 }

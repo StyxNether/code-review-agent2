@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { BootstrapResponse, ConfigSnapshot, SessionDto, WorkspaceDto } from '@cra2/protocol';
 import { ApiClientError, api } from './api';
+import type { FileLinkTarget, FileOpenRequest } from './file-links';
 import { ChatView } from './components/ChatView';
 import { FilesPage } from './components/FilesPage';
 import { HelpPage } from './components/HelpPage';
@@ -48,7 +49,9 @@ export function App(): ReactNode {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [view, setView] = useState<View>('chat');
   const [chatDraft, setChatDraft] = useState<string | undefined>(undefined);
+  const [fileRequest, setFileRequest] = useState<FileOpenRequest | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const fileRequestIdRef = useRef(0);
 
   const refreshSessions = useCallback(async () => {
     const res = await api.sessions();
@@ -191,6 +194,16 @@ export function App(): ReactNode {
     [activeSessionId, refreshSessions],
   );
 
+  const refreshWorkspaces = useCallback(async (): Promise<WorkspaceDto[]> => {
+    const res = await api.workspaces();
+    setWorkspaces(res.workspaces);
+    return res.workspaces;
+  }, []);
+
+  const handleWorkspacesChanged = useCallback(async () => {
+    await refreshWorkspaces();
+  }, [refreshWorkspaces]);
+
   const handleConfigSaved = useCallback((snapshot: ConfigSnapshot) => {
     setConfig(snapshot);
     setBootstrap((prev) =>
@@ -219,6 +232,16 @@ export function App(): ReactNode {
 
   const handleDraftConsumed = useCallback(() => {
     setChatDraft(undefined);
+  }, []);
+
+  const handleOpenFile = useCallback((workspaceId: string, target: FileLinkTarget) => {
+    fileRequestIdRef.current += 1;
+    setFileRequest({ requestId: fileRequestIdRef.current, workspaceId, target });
+    setView('files');
+  }, []);
+
+  const handleFileRequestHandled = useCallback(() => {
+    setFileRequest(null);
   }, []);
 
   if (phase === 'loading') {
@@ -334,6 +357,7 @@ export function App(): ReactNode {
             onSessionsChanged={async () => {
               await refreshSessions();
             }}
+            onOpenFile={handleOpenFile}
             {...(chatDraft !== undefined ? { initialDraft: chatDraft } : {})}
             onDraftConsumed={handleDraftConsumed}
           />
@@ -405,9 +429,19 @@ export function App(): ReactNode {
           <ReviewPage
             workspaces={workspaces}
             onOpenSession={handleOpenSession}
+            onOpenFile={handleOpenFile}
+            onWorkspacesChanged={handleWorkspacesChanged}
           />
         )}
-        {view === 'files' && <FilesPage workspaces={workspaces} sessions={sessions} />}
+        {view === 'files' && (
+          <FilesPage
+            workspaces={workspaces}
+            sessions={sessions}
+            openRequest={fileRequest}
+            onOpenRequestHandled={handleFileRequestHandled}
+            onRefreshWorkspaces={refreshWorkspaces}
+          />
+        )}
         {view === 'memory' && <MemoryPage workspaces={workspaces} />}
         {view === 'usage' && <UsagePage />}
         {view === 'settings' && (

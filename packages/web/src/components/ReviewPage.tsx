@@ -8,10 +8,33 @@ import type {
   WorkspaceDto,
 } from '@cra2/protocol';
 import { ApiClientError, api } from '../api';
+import { parseFileLink, type FileLinkTarget } from '../file-links';
+import { FileLinkButton } from './FileLink';
 
 export interface ReviewPageProps {
   workspaces: WorkspaceDto[];
   onOpenSession(sessionId: string, draft?: string): void;
+  onOpenFile?: (workspaceId: string, target: FileLinkTarget) => void;
+  /** Refresh the workspace list after review (subdirectory roots create records). */
+  onWorkspacesChanged?: () => Promise<void> | void;
+}
+
+/**
+ * Renders a finding location as a file link only when it parses as a
+ * workspace-relative path; otherwise keeps the plain code span.
+ */
+export function FindingLocation({
+  location,
+  onOpen,
+}: {
+  location: string;
+  onOpen?: (target: FileLinkTarget) => void;
+}): ReactNode {
+  const target = parseFileLink(location);
+  if (target === null || onOpen === undefined) {
+    return <code>{location}</code>;
+  }
+  return <FileLinkButton text={location} target={target} source="review" onOpen={onOpen} />;
 }
 
 const SEVERITY_ORDER: Record<string, number> = { 严重: 0, 一般: 1, 建议: 2 };
@@ -24,7 +47,7 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function ReviewPage({ workspaces, onOpenSession }: ReviewPageProps): ReactNode {
+export function ReviewPage({ workspaces, onOpenSession, onOpenFile, onWorkspacesChanged }: ReviewPageProps): ReactNode {
   const [workspaceId, setWorkspaceId] = useState(workspaces[0]?.id ?? '');
   const [mode, setMode] = useState<'paths' | 'stdin'>('paths');
   const [pathsText, setPathsText] = useState('');
@@ -102,6 +125,17 @@ export function ReviewPage({ workspaces, onOpenSession }: ReviewPageProps): Reac
         format,
       };
       const res = await api.createReview(body);
+      // Review roots under a subdirectory create a new workspace record in core;
+      // refresh before showing results so finding links resolve it. This is
+      // best-effort: FilesPage can refresh on demand, and a refresh failure must
+      // not hide an already-successful review result.
+      if (onWorkspacesChanged !== undefined) {
+        try {
+          await onWorkspacesChanged();
+        } catch {
+          // Workspace refresh is best-effort; FilesPage retries when opening a link.
+        }
+      }
       setSelected(res.review);
       setExitCode(res.exitCode);
       setUsage(res.usage);
@@ -151,6 +185,13 @@ export function ReviewPage({ workspaces, onOpenSession }: ReviewPageProps): Reac
 
   const files = selected?.result.files ?? [];
   const totalFindings = files.reduce((sum, file) => sum + file.findings.length, 0);
+  const findingWorkspaceId = selected?.workspaceId ?? workspaceId;
+  const openFindingLocation =
+    onOpenFile === undefined
+      ? undefined
+      : (target: FileLinkTarget) => {
+          onOpenFile(findingWorkspaceId, target);
+        };
   const filteredFiles = files
     .map((file) => ({
       ...file,
@@ -341,7 +382,7 @@ export function ReviewPage({ workspaces, onOpenSession }: ReviewPageProps): Reac
                   <div className="finding" key={`${file.file}-${String(index)}`} data-testid="finding">
                     <div className="finding-head">
                       <span className={`badge ${SEVERITY_CLASS[finding.severity] ?? ''}`}>{finding.severity}</span>
-                      <code>{finding.location}</code>
+                      <FindingLocation location={finding.location} onOpen={openFindingLocation} />
                       {finding.uncertain && <span className="badge">不确定</span>}
                     </div>
                     <div className="finding-issue">{finding.issue}</div>

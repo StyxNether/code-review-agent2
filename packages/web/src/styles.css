@@ -1259,6 +1259,36 @@ pre {
   padding: 0;
 }
 
+/* Clickable workspace-relative file links (chat inline code / review findings) */
+.file-link {
+  display: inline;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  text-align: left;
+  border-radius: 4px;
+  vertical-align: baseline;
+}
+
+.file-link code {
+  color: inherit;
+  background: var(--accent-soft);
+  border-bottom: 1px dashed var(--accent);
+  border-radius: 4px;
+  padding: 1px 4px;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.file-link:hover code,
+.file-link:focus-visible code {
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel));
+  border-bottom-style: solid;
+}
+
 .code-block {
   margin: 8px 0;
   border: 1px solid var(--border);
@@ -2029,6 +2059,16 @@ pre {
   max-height: 380px;
   overflow: auto;
   white-space: pre;
+}
+
+.file-line {
+  display: block;
+}
+
+.file-line-highlight {
+  background: var(--warning-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+  border-radius: 3px;
 }
 
 .tree-list {
