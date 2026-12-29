@@ -292,7 +292,7 @@ interface ToolResult {
 
 **`apply_patch` 提交与恢复契约（v1）**
 
-- 语法：`*** Begin Patch` / `*** End Patch`；hunk 类型 `*** Add File: <path>`、`*** Update File: <path>`（可跟 `*** Move to: <path>`）、`*** Delete File: <path>`；Update 内用 `@@` 上下文头定位（以内容唯一匹配为准），支持 `*** End of File` 锚定文件末尾；不接受 `diff --git`/`index` 等 git patch 头与二进制补丁。
+- 语法：`*** Begin Patch` / `*** End Patch`；hunk 类型 `*** Add File: <path>`、`*** Update File: <path>`（可跟 `*** Move to: <path>`）、`*** Delete File: <path>`；Update 内用 `@@` 上下文头定位（以内容唯一匹配为准），支持 `*** End of File` 锚定文件末尾；纯新增 hunk（无删除/上下文行）必须带 `@@` 锚点或 `*** End of File`，否则预校验拒绝（不静默插入顶部）；不接受 `diff --git`/`index` 等 git patch 头与二进制补丁。
 - 规模上限：补丁文本 ≤ 1 MiB；单次涉及文件 ≤ 20 个；结果单文件 ≤ 10 MiB（同 §6.3 写入上限）；超限结构化拒绝。
 - 两阶段：
   1. **预校验（内存，全成全败）**：解析全部 hunk，经 Workspace 校验路径（数据目录/凭证硬拒绝仍生效），按当前文件内容在内存预应用并检查上下文唯一匹配、mtime/hash 过期与权限；任一失败则不修改任何文件并返回诊断。

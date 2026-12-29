@@ -181,6 +181,83 @@ describe('apply_patch', () => {
     }
   });
 
+  it('rejects anchorless pure-add hunks while keeping @@ and End of File additions valid', () => {
+    const { root, dataDir, workspace } = makeWorkspace('patch-pure-add');
+    const storage = createStorage({ dataDir });
+    try {
+      writeText(root, 'target.txt', 'head\nbody\n');
+      writeText(root, 'other.txt', 'alpha\n');
+      const rejected = applyPatch(
+        workspace,
+        {
+          patch: [
+            '*** Begin Patch',
+            '*** Update File: other.txt',
+            '@@',
+            '-alpha',
+            '+ALPHA',
+            '*** Update File: target.txt',
+            '+must not be inserted at top',
+            '*** End Patch',
+          ].join('\n'),
+        },
+        {
+          dataDir,
+          patchJournals: storage.patchJournals,
+          snapshots: storage.snapshots,
+          sessionId: 's1',
+        },
+      );
+      expect(rejected.ok).toBe(false);
+      expect(rejected.content).toContain('纯新增');
+      expect(rejected.content).toContain('@@');
+      expect(rejected.content).toContain('End of File');
+      expect(readFileSync(path.join(root, 'target.txt'), 'utf8')).toBe('head\nbody\n');
+      expect(readFileSync(path.join(root, 'other.txt'), 'utf8')).toBe('alpha\n');
+      expect(storage.patchJournals.list()).toHaveLength(0);
+
+      // @@ anchored pure-add inserts after the anchor line.
+      writeText(root, 'anchor-add.txt', 'head\nsection B\nvalue = 1\n');
+      const anchoredAdd = applyPatch(
+        workspace,
+        {
+          patch: [
+            '*** Begin Patch',
+            '*** Update File: anchor-add.txt',
+            '@@ section B',
+            '+inserted after anchor',
+            '*** End Patch',
+          ].join('\n'),
+        },
+        { dataDir, patchJournals: storage.patchJournals, sessionId: 's1' },
+      );
+      expect(anchoredAdd.ok).toBe(true);
+      expect(readFileSync(path.join(root, 'anchor-add.txt'), 'utf8')).toBe(
+        'head\nsection B\ninserted after anchor\nvalue = 1\n',
+      );
+
+      // *** End of File pure-add appends at the end.
+      writeText(root, 'eof-add.txt', 'head\n');
+      const eofAdd = applyPatch(
+        workspace,
+        {
+          patch: [
+            '*** Begin Patch',
+            '*** Update File: eof-add.txt',
+            '+tail added',
+            '*** End of File',
+            '*** End Patch',
+          ].join('\n'),
+        },
+        { dataDir, patchJournals: storage.patchJournals, sessionId: 's1' },
+      );
+      expect(eofAdd.ok).toBe(true);
+      expect(readFileSync(path.join(root, 'eof-add.txt'), 'utf8')).toBe('head\ntail added\n');
+    } finally {
+      storage.close();
+    }
+  });
+
   it('pre-validates the whole patch in memory (all-or-nothing)', () => {
     const { root, dataDir, workspace } = makeWorkspace('patch-prevalidate');
     const storage = createStorage({ dataDir });

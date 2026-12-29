@@ -105,7 +105,7 @@ cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 | `read_file` | 带行号分页读取（双上限、超长行截断、二进制拒绝） |
 | `write_file` | 新建/覆盖文件（`overwrite?=false`；原子写、写前快照、保留编码/BOM/EOL、写前需读） |
 | `edit_file` | 内容锚定唯一替换（原样精确；v1 归一化仅长度保持的引号/破折号替换与行尾空白 rstrip，不做 NFKC，显式行映射回原 span；0/多匹配结构化诊断；`replace_all`） |
-| `apply_patch` | 多文件补丁（Add/Update/Delete/Move、`@@` 上下文、`*** End of File`；内存预校验全成全败；日志化提交 + 逐文件原子写 + 失败尽力回滚/启动恢复，结果报告 committed/rolledBack/failed 与恢复日志路径） |
+| `apply_patch` | 多文件补丁（Add/Update/Delete/Move、`@@` 上下文、`*** End of File`；纯新增 hunk 必须带 `@@` 锚点或 `*** End of File`；内存预校验全成全败；日志化提交 + 逐文件原子写 + 失败尽力回滚/启动恢复，结果报告 committed/rolledBack/failed 与恢复日志路径） |
 | `run_command` | 非交互命令（`purpose` 必填；shell 自动探测；风险审批；超时优先级 `timeout_ms` > `settings.command.timeoutMs` > `CRA2_EXEC_TIMEOUT`×1000 > 120000ms；进程树强杀；输出截断+落盘；环境净化） |
 | `memory_search` / `remember` | 检索长期记忆（仅 active 非隔离）/ 写入候选记忆（`evidence` 必填、`key?`、`importance?`、`ttl?`；工具来源默认隔离待确认） |
 | `update_plan` | 维护任务计划（显示在状态栏与 UI） |
