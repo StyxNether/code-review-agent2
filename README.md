@@ -6,7 +6,7 @@
 
 ## 功能
 
-- **编码会话**：流式对话（Markdown 代码块带行号与本地语法高亮；内联代码中的工作区相对路径如 `src/app.ts`、`src/app.ts:12`、`src/app.ts:12-20` 可点击跳转文件页并定位高亮目标行/范围）；会话内模型切换（保留历史、按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；工具调用卡片（输出被截断并落盘时提供「查看完整输出」弹窗预览与「下载」完整输出）；审批弹窗；计划（TODO）与状态栏；文件变更 diff 与回滚；会话历史/恢复/撤销；帮助面板
+- **编码会话**：流式对话（Markdown 代码块带行号与本地语法高亮；内联代码中的工作区相对路径如 `src/app.ts`、`src/app.ts:12`、`src/app.ts:12-20` 可点击跳转文件页并定位高亮目标行/范围）；右侧面板可折叠（顶部按钮带 `aria-expanded`/`aria-controls`，偏好保存在 `localStorage` 刷新后保留；桌面默认展开，窄屏 ≤1100px 默认折叠为覆盖抽屉、≤720px 侧栏顶部堆叠，390×844 等窄视口无横向滚动）；会话内模型切换（保留历史、按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；工具调用卡片（输出被截断并落盘时提供「查看完整输出」弹窗预览与「下载」完整输出）；审批弹窗（焦点陷阱、Escape 稍后处理、重开与焦点返回）；计划（TODO）与状态栏；文件变更 diff 与回滚；会话历史/恢复/撤销；帮助面板
 - **完整文件工具链**：`list_dir` / `glob` / `grep` / `read_file` / `write_file` / `edit_file` / `apply_patch` / `run_command` / `memory_search` / `remember` / `update_plan`
   - 覆盖任意文本型源码、脚本、配置以及 Markdown / JSON / JSONC / YAML / TOML / XML / CSV 等
   - 编码探测（UTF-8 BOM / UTF-16 / UTF-32 / GB18030 等回退），写入保留原编码、BOM 与换行风格
@@ -53,7 +53,8 @@ pnpm cra2            # 启动本地服务并打开浏览器（Web 为主）
 ### Web
 
 - **首次引导**：无配置启动自动进入向导（预设、key 与存储方式、默认模型、可选连通测试），完成后进入会话
-- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；会话内可切换模型（保留历史，并按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
+- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；会话内可切换模型（保留历史，并按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff）；右侧面板可通过顶部「收起右侧面板 / 展开右侧面板」按钮切换（键盘可达，偏好本地保存并在刷新后保留；窄屏下以不挤压主区的覆盖抽屉展开/收起）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
+- **可访问性**：审批与工具输出模态使用 `role=dialog`/`aria-modal`/`aria-labelledby`、document 级 Tab 焦点陷阱与初始聚焦；Escape 关闭（审批弹窗为「稍后处理」，pending 保留并可从顶部「处理待审批」重开；关闭/决策后焦点返回触发控件）；流式回复与等待气泡为 `role=status`/`aria-live=polite`；表单错误 `role=alert`、状态提示 `role=status`；图标/符号按钮带 `aria-label` 或可见文本；键盘 Tab/Enter/Space/Escape 可完成折叠、发送、审批等关键操作，并保留 `focus-visible` 样式
 - **工具完整输出预览/下载**：工具输出被截断并落盘时（普通工具统一 64 KiB 上限；`run_command` 单流输出超 8 KiB 头尾裁剪或总输出超 64 KiB 环缓冲即落盘），完整输出保存到 `<dataDir>/artifacts/<sessionId>/<toolCallId>.txt`；工具卡片提供「查看完整输出」弹窗（仅渲染前 50000 字符并提示下载，支持加载/错误/重试、关闭按钮、Escape 关闭与焦点陷阱）与「下载」（经认证端点 `GET /api/sessions/:id/artifacts/:toolCallId` 读取后以 Blob 保存为 `<toolCallId>.txt`）。端点为本地会话级只读入口：标识白名单 `[A-Za-z0-9_-]{1,120}`、目录包含校验、2 MiB 上限、仅 UTF-8 文本；响应只含 `{sessionId, toolCallId, content, byteLength}`（`content` 为工具原始输出），不包含 artifact 路径元数据，`fullOutputPath` 等标记不渲染，页面不展示数据目录/artifacts 绝对路径（工作区路径按既有设计在侧栏显示；应用自身拼接的「完整输出已落盘：…」「恢复日志：…」状态行在显示层脱敏）
 - **Markdown 与代码块**：安全渲染（禁止 raw HTML 与危险链接）；fenced 代码块保留行号与语言标识，并由本地打包的 `highlight.js`/`lowlight` 进行语法高亮（仅注册常用语言：JS/TS/JSX/TSX/JSON/Python/Bash/Shell/SQL/YAML/CSS/HTML/XML/Markdown/C/C++/Java/Go/Rust；未知或未注册语言回退纯文本；明/暗主题配色自适应；无 CDN/外链、无内联脚本/样式）；内联代码若像工作区相对路径（`path`、`path:line`、`path:line-line`，1-based；需含 `/` 或常见源码/配置扩展名，`console.log`/`Math.max` 等裸标识不建链）渲染为可点击入口（按钮语义、键盘可达），点击切换文件页并加载当前会话工作区的文件、滚动并高亮目标行/行范围；绝对路径、盘符路径、`..` 越界与普通文本不建链，凭证路径/不存在文件/无工作区或未选择工作区给出可读提示
 - **代码审查**：审查页输入路径或粘贴代码，或选择目录执行项目级审查；默认静态审查，可显式开启命令执行；查看分级 findings 并导出 Markdown/JSON（与 CLI 共用同一结构化结果）；finding 的 `location`（如 `src/app.py:12`、`src/app.py:12-20`）可点击跳转文件页并定位/高亮目标行
@@ -132,6 +133,7 @@ cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 - 上下文压缩有损（新 epoch 摘要 ≤4000 tokens，原始轨迹与旧 epoch 行保留在数据库）；本地服务仅绑定 127.0.0.1
 - 模型预设参数为可编辑参考值（来源见 [docs/MODELS.md](docs/MODELS.md)）：`context_window` 作为会话默认上下文预算（按会话当前模型动态求值；显式 `CRA2_MAX_CONTEXT_TOKENS` 设置时取两者较小值；无元数据回退 env 或 100000；不扣除 `max_output_tokens` 输出预留），`supports_vision` 仅作界面提示（v1 仍拒绝图片/二进制读取），`max_output_tokens` 配置后作为默认 `max_tokens` 上限（连通性探测不继承），供应商拒绝时可留空；“从供应商刷新模型”只读取已保存供应商的 `base_url` 与 key 并查询 `/models`（不联网拉取文档/价格），只向草稿追加缺失模型（字符串简写），不会自动删除本地模型或覆写模型参数
 - `cra2 review` 默认静态审查，`--allow-exec` 在无交互环境下弱于 Web 交互审查（需审批动作一律拒绝）
+- 窄屏仅做可用降级（右面板覆盖抽屉、侧栏顶部堆叠、无横向溢出），不做移动端专门交互/触控优化
 - 审查意见由大模型生成，仅供参考，不能替代人工评审
 
 ## 作业提交物与演示
