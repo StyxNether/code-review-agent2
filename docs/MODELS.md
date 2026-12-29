@@ -55,7 +55,7 @@
 | `name` | string | 模型名（传给供应商的 model id） |
 | `thinking` | `{ selected, levels }`? | 思考挡位配置：`levels` 非空去重；`selected` 为 `off` 或 `levels` 之一。挡位到请求体字段的映射见 Design §5.4（`off`→`thinking.type=disabled`、`low/medium/high`→`reasoning_effort`、`enabled/enable-off`→`enable_thinking`、`max`→effort high + thinking enabled、`budget:<n>`→`thinking_budget`） |
 | `temperature` | number? (0–2) | 模型级温度覆盖；非推理模型默认 `0.2`，推理/思考模型默认省略（不发送该字段） |
-| `context_window` | integer? | 上下文窗口（tokens）参考值；用于界面展示，不自动提高全局 `CRA2_MAX_CONTEXT_TOKENS` 预算 |
+| `context_window` | integer? | 上下文窗口（tokens）；作为会话默认上下文预算（按会话当前模型动态求值；显式 `CRA2_MAX_CONTEXT_TOKENS` 设置时取两者较小值；未配置时回退 env 或 100000；不扣除 `max_output_tokens`） |
 | `max_output_tokens` | integer? | 最大输出（tokens）参考值；配置后作为 LLM 客户端的默认 `max_tokens` 上限（`config test` 探测不继承） |
 | `supports_tools` | boolean? | 是否支持工具/函数调用（界面展示；不阻断工具注册） |
 | `supports_vision` | boolean? | 是否支持图像输入（界面展示；v1 不读取图片内容） |
@@ -117,7 +117,7 @@
 | `builtinModelIds` / `personalModelIds` | `provider.models[].name` | 预设给出经典模型清单，可增删 |
 | `access.apiKeyManagementUrl` | 预设 `api_key_url` | Web 引导/设置页显示“获取 API Key”链接 |
 | `access.type = api-key` | `api_key`（明文）或环境变量 | 环境变量存储由 `env-vars.json` 登记且不存值 |
-| 模型 `contextWindow` | `context_window` | 界面展示与参考；不自动放大全局上下文预算 |
+| 模型 `contextWindow` | `context_window` | 会话默认上下文预算；显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限；模型切换时按新旧模型的有效预算比较 `reEvaluatedBudget` |
 | 模型 `optionSpecs.maxOutputTokens.max` | `max_output_tokens` | 配置后作为默认请求 `max_tokens` 上限；探测请求不继承 |
 | 模型 `optionSpecs.reasoningLevel.values` / `map` | 模型 `thinking.{selected,levels}` + core 思考映射表 | `map` 由 core 统一实现（见 Design §5.4），不把供应商专用表达式塞入 `models.json` |
 | 模型 `supportsToolCall` | `supports_tools` | 界面能力标记 |
@@ -144,6 +144,6 @@ Web 端：无配置首次启动进入引导向导（选择预设 → 填写/保�
 ## 6. 限制与注意事项
 
 - 预设参数为参考值，不保证与供应商当前账号/套餐的实际限制一致；以 `cra2 config test` 和实际调用为准。
-- `supports_tools` / `supports_vision` / `context_window` 是配置元数据与界面提示；v1 不因 `supports_vision=true` 而读取图片（文件引擎仍拒绝图片/二进制），也不因 `context_window` 自动修改会话上下文预算（仍受 `CRA2_MAX_CONTEXT_TOKENS` 与压缩阈值控制）。
+- `context_window` 决定会话默认上下文预算：每次按会话当前模型动态求值，显式 `CRA2_MAX_CONTEXT_TOKENS` 作为上限（取较小值），未配置时回退 env 或 100000；压缩仍在 80% 阈值触发，输出预留不单独扣除。`supports_tools` / `supports_vision` 仅是配置元数据与界面提示，不因 `supports_vision=true` 而读取图片（文件引擎仍拒绝图片/二进制）。
 - `max_output_tokens` 会作为默认 `max_tokens` 发送；若某供应商拒绝该字段或数值过大，请调低/留空该项或依赖模型默认值。
 - 不要把包含真实密钥的 `models.json` 提交或共享；明文存储仅限本机用户目录，仓库、日志与测试样例不得包含真实密钥或本机路径，建议优先使用环境变量存储。

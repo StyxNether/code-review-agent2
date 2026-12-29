@@ -6,7 +6,7 @@
 
 ## 功能
 
-- **编码会话**：流式对话；会话内模型切换（保留历史、按当前全局预算重估上下文预算）；工具调用卡片；审批弹窗；计划（TODO）与状态栏；文件变更 diff 与回滚；会话历史/恢复/撤销；帮助面板
+- **编码会话**：流式对话；会话内模型切换（保留历史、按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；工具调用卡片；审批弹窗；计划（TODO）与状态栏；文件变更 diff 与回滚；会话历史/恢复/撤销；帮助面板
 - **完整文件工具链**：`list_dir` / `glob` / `grep` / `read_file` / `write_file` / `edit_file` / `apply_patch` / `run_command` / `memory_search` / `remember` / `update_plan`
   - 覆盖任意文本型源码、脚本、配置以及 Markdown / JSON / JSONC / YAML / TOML / XML / CSV 等
   - 编码探测（UTF-8 BOM / UTF-16 / UTF-32 / GB18030 等回退），写入保留原编码、BOM 与换行风格
@@ -53,7 +53,7 @@ pnpm cra2            # 启动本地服务并打开浏览器（Web 为主）
 ### Web
 
 - **首次引导**：无配置启动自动进入向导（预设、key 与存储方式、默认模型、可选连通测试），完成后进入会话
-- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；会话内可切换模型（保留历史，并按当前全局预算重估上下文预算）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
+- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；会话内可切换模型（保留历史，并按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
 - **代码审查**：审查页输入路径或粘贴代码，或选择目录执行项目级审查；默认静态审查，可显式开启命令执行；查看分级 findings 并导出 Markdown/JSON（与 CLI 共用同一结构化结果）
 - **文件 / 记忆 / 设置**：文件浏览与只读查看；项目/用户记忆查看、编辑、隔离候选确认；供应商、模型、思考挡位、模型级 temperature、上下文窗口、最大输出、工具/图像能力、默认权限、上下文阈值、命令超时等（设置页含“预设模型库”一键添加经典供应商/模型，引导页展示选中模型的参数摘要；设置保存仅提交与初始快照相比改动的字段，不落盘 schema 默认值，避免遮蔽 `CRA2_EXEC_TIMEOUT` 等环境变量回退）
 
@@ -116,7 +116,7 @@ cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 
 - 数据目录：`CRA2_HOME` 或 `~/.cra2/`
 - `models.json`：供应商、base_url、key（可选）、模型清单（可含 `thinking`、`temperature?`、`context_window?`、`max_output_tokens?`、`supports_tools?`、`supports_vision?` 等参数/元数据）；预设清单与字段说明见 [docs/MODELS.md](docs/MODELS.md)；`settings.json`：**用户配置唯一真源**（权限默认、上下文阈值、命令超时等；读写均校验，无 SQLite settings 表）
-- 环境变量：`CRA2_<PROVIDER>_API_KEY`、`CRA2_MODEL`、`CRA2_BASE_URL`、`CRA2_HOME`、`CRA2_EXEC_TIMEOUT`（单位秒）、`CRA2_MAX_CONTEXT_TOKENS`、`CRA2_PORT` 等；兼容回退旧 `CRA_*` 仅用于导入/过渡；命令超时优先级 `timeout_ms` > `settings.command.timeoutMs` > `CRA2_EXEC_TIMEOUT×1000` > 120000ms
+- 环境变量：`CRA2_<PROVIDER>_API_KEY`、`CRA2_MODEL`、`CRA2_BASE_URL`、`CRA2_HOME`、`CRA2_EXEC_TIMEOUT`（单位秒）、`CRA2_MAX_CONTEXT_TOKENS`（显式设置时作为模型上下文预算上限；未设置时由模型 `context_window` 决定，无元数据回退 100000）、`CRA2_PORT` 等；兼容回退旧 `CRA_*` 仅用于导入/过渡；命令超时优先级 `timeout_ms` > `settings.command.timeoutMs` > `CRA2_EXEC_TIMEOUT×1000` > 120000ms
 - API key 只存在于用户侧配置/环境变量（`env-vars.json` 仅登记变量名）与进程内存；选择环境变量存储时由 OS 持久化（Windows PowerShell 用户环境变量；POSIX shell 配置文件中的 `# >>> cra2 managed env >>>` 托管块），新开终端生效；仓库内任何文件不得出现真实密钥；配置 API 永不回传明文（仅掩码）
 - 首次配置：无配置启动进入 Web 引导；旧 `~/.cra/models.json` 可用 `cra2 config import` 只读导入；最小非交互修改可用 `cra2 config set default <Provider/model>` / `cra2 config set permissionMode <ask|auto|full>`
 
@@ -127,7 +127,7 @@ cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 - `apply_patch` 提交不是跨文件原子事务：内存预校验全成全败，提交中途失败仅能尽力回滚并依赖启动恢复日志
 - 不支持 PDF、图片、音视频、二进制内容；不支持向量嵌入检索（预留接口）；不做 LSP/符号级索引
 - 上下文压缩有损（新 epoch 摘要 ≤4000 tokens，原始轨迹与旧 epoch 行保留在数据库）；本地服务仅绑定 127.0.0.1
-- 模型预设参数为可编辑参考值（来源见 [docs/MODELS.md](docs/MODELS.md)）：`context_window` 不自动放大全局上下文预算，`supports_vision` 仅作界面提示（v1 仍拒绝图片/二进制读取），`max_output_tokens` 配置后作为默认 `max_tokens` 上限（连通性探测不继承），供应商拒绝时可留空
+- 模型预设参数为可编辑参考值（来源见 [docs/MODELS.md](docs/MODELS.md)）：`context_window` 作为会话默认上下文预算（按会话当前模型动态求值；显式 `CRA2_MAX_CONTEXT_TOKENS` 设置时取两者较小值；无元数据回退 env 或 100000；不扣除 `max_output_tokens` 输出预留），`supports_vision` 仅作界面提示（v1 仍拒绝图片/二进制读取），`max_output_tokens` 配置后作为默认 `max_tokens` 上限（连通性探测不继承），供应商拒绝时可留空
 - `cra2 review` 默认静态审查，`--allow-exec` 在无交互环境下弱于 Web 交互审查（需审批动作一律拒绝）
 - 审查意见由大模型生成，仅供参考，不能替代人工评审
 
