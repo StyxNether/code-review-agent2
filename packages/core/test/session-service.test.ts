@@ -355,4 +355,32 @@ describe('session service', () => {
       storage.close();
     }
   });
+
+  it('switches permission modes transactionally and emits one audit event per change', async () => {
+    const { storage, service } = setup('sess-mode');
+    try {
+      expect(await service.switchPermissionMode('missing', 'auto')).toBeUndefined();
+      const session = await service.createSession({ modelRef: 'P/m', permissionMode: 'ask' });
+      const switched = await service.switchPermissionMode(session.id, 'auto');
+      expect(switched).toMatchObject({ from: 'ask', to: 'auto' });
+      expect(switched?.session.permissionMode).toBe('auto');
+      expect(service.getSession(session.id)?.permissionMode).toBe('auto');
+      const events = storage.sessions.listEvents(session.id);
+      expect(events.map((event) => event.type)).toEqual(['permission.mode_changed']);
+      expect(events[0]?.data).toEqual({ from: 'ask', to: 'auto', changedBy: 'user' });
+
+      // Same mode is a no-op without an additional event.
+      const same = await service.switchPermissionMode(session.id, 'auto');
+      expect(same).toMatchObject({ from: 'auto', to: 'auto' });
+      expect(storage.sessions.listEvents(session.id)).toHaveLength(1);
+
+      const full = await service.switchPermissionMode(session.id, 'full', { changedBy: 'system' });
+      expect(full?.session.permissionMode).toBe('full');
+      const eventsAfter = storage.sessions.listEvents(session.id);
+      expect(eventsAfter).toHaveLength(2);
+      expect(eventsAfter[1]?.data).toEqual({ from: 'auto', to: 'full', changedBy: 'system' });
+    } finally {
+      storage.close();
+    }
+  });
 });
