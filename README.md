@@ -2,9 +2,7 @@
 
 基于 LLM 的本地 **Coding Agent + 代码审查助手**：在浏览器中与 Agent 多轮协作，阅读、搜索、创建、编辑工作区文件并运行命令验证；对单文件、多文件、目录或 stdin 给出分级代码审查结论。TypeScript 重做版，Web 为主、薄 CLI 为辅，本地单用户运行。
 
-> 设计文档见 [docs/Design.md](docs/Design.md)。
->
-> **开发中**：M0 脚手架与协议基线已完成，M1–M6 待实现；下方“快速开始”与命令为 M6 完成后的目标形态。
+> 设计文档见 [docs/Design.md](docs/Design.md)。当前版本已完成全部里程碑（M0–M6）：编码会话 Web UI、服务端 API/SSE、薄 CLI、离线评测与 `cra2 uninstall`。
 
 ## 功能
 
@@ -46,7 +44,9 @@ pnpm build
 pnpm cra2            # 启动本地服务并打开浏览器（Web 为主）
 ```
 
-首次启动无配置时自动进入 **Web 引导向导**：选择预设供应商 → 粘贴 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型 → 可选连通测试 → 完成并开始使用。也可使用环境变量 `CRA2_DEEPSEEK_API_KEY`（Windows 新终端生效）；旧版配置可从 `~/.cra/models.json` 导入（设置页或 `cra2 config import`）。
+`@cra2/cli` 提供 `cra2` 可执行入口（`packages/cli/dist/main.js`）；`pnpm cra2 ...` 等价于运行该入口，构建后也可直接 `node packages/cli/dist/main.js ...`。
+
+首次启动无配置时自动进入 **Web 引导向导**：选择预设供应商 → 粘贴 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型 → 可选连通测试 → 完成并开始使用。选择环境变量存储时，CLI/服务会通过操作系统持久化（Windows 用户环境变量；POSIX shell 配置文件托管块），**新开终端生效**；`env-vars.json` 仅登记变量名。也可直接设置 `CRA2_DEEPSEEK_API_KEY` 等环境变量；旧版配置可从 `~/.cra/models.json` 导入（设置页或 `cra2 config import`）。
 
 ## 使用方式
 
@@ -61,19 +61,41 @@ pnpm cra2            # 启动本地服务并打开浏览器（Web 为主）
 
 ```bash
 cra2                                   # 启动本地服务并打开浏览器（无配置进入 Web 引导）
-cra2 serve [--port <n>] [--no-open]    # 仅启动服务
+cra2 serve [--port <n>] [--no-open]    # 仅启动服务（--no-open 只打印一次性 URL）
 cra2 review a.py                       # 非交互静态审查单文件
 cra2 review a.py b.py src/ --per-file -o report.md
 cra2 review a.py --allow-exec --permission auto   # 开启命令执行：auto 仅自动放行低风险命令
-cat a.py | cra2 review - --json        # JSON 输出（严重问题退出码 1）
-cra2 config test                       # 供应商连通性自检
-cra2 config import                     # 导入旧 ~/.cra/models.json
-cra2 sessions list                     # 会话列表
-cra2 eval                              # 运行评测（fixture / 用量与缓存报告）
+cra2 review a.py --json --max-rounds 10           # JSON 输出（严重问题退出码 1）
+cat a.py | cra2 review - --json        # stdin 输入，报告路径 <stdin>
+cra2 config                            # 配置摘要（key 仅掩码；show --json 可机读）
+cra2 config test                       # 供应商连通性自检（--model/--provider/--thinking/--json）
+cra2 config import                     # 导入旧 ~/.cra/models.json（--overwrite 覆盖）
+cra2 config set default DeepSeek/deepseek-flash
+cra2 config set permissionMode auto
+cra2 sessions list [--all] [--json]    # 会话列表（默认隐藏归档）
+cra2 sessions show <id> [--json]       # 会话摘要 / 完整导出数据
+cra2 sessions export <id> [--json] [-o file]
+cra2 sessions delete <id> [--yes]      # 交互确认默认 N；非 TTY 需 --yes
+cra2 eval                              # 离线评测（默认 Markdown；--json / --fixture / -o）
 cra2 uninstall                         # 分级确认卸载（只清数据目录/artifacts/已登记环境变量）
+cra2 --version / --help               # 版本与帮助（各子命令支持 --help）
 ```
 
-`cra2 review`：默认静态审查（等价 `--no-exec`）；`--allow-exec` 开启 `run_command`；`--permission ask|auto|full` 在无交互环境下任何需审批动作一律拒绝并附原因（不阻塞）；路径根为单目录/多路径公共父目录/单文件父目录/stdin 的 cwd，越界与数据目录/凭证策略仍生效；无配置时打印引导并退出 2。退出码：`0` 完成；`1` 仅 `--json` 模式且存在【严重】问题；`2` 运行错误。
+`cra2 review`：默认静态审查（等价 `--no-exec`）；`--allow-exec` 开启 `run_command`；`--permission ask|auto|full` 在无交互环境下任何需审批动作一律拒绝并附原因（不阻塞）；路径根为单目录/多路径公共父目录/单文件父目录/stdin 的 cwd，越界与数据目录/凭证策略仍生效；报告路径 POSIX 相对根，stdin 记为 `<stdin>`；无配置时打印引导并退出 2。退出码：`0` 完成；`1` 仅 `--json` 模式且存在【严重】问题；`2` 运行错误。stdout 只输出结果/JSON，错误走 stderr。
+
+`cra2 uninstall`（需交互式终端，v1 不提供 `--yes`）：先检测数据目录内的服务锁（`server.lock`），服务运行中拒绝并提示先停止；然后列出数据目录（`CRA2_HOME`/`~/.cra2` 的数据库、artifacts、记忆镜像与配置）与 `env-vars.json` 登记的环境变量；首问“继续卸载？”默认 N，数据目录删除默认 Y，已登记环境变量清除默认 N。只清理数据目录与已登记且以 `CRA2_` 为前缀的变量，绝不触碰工作区/仓库/源码或未登记环境变量；安全护栏会拒绝文件系统根目录、等于/包含当前工作目录或用户主目录、Git 仓库目录及符号链接/联接点，并在确认后执行前重新原子获取服务锁（确认期间有服务启动则拒绝删除）；环境变量清除失败时保留数据目录与登记文件以便重试。
+
+### 评测（eval，离线）
+
+```bash
+cra2 eval                       # 运行 eval/cases/*.json 全部用例，输出 Markdown 报告
+cra2 eval --json                # 机器可读 JSON 报告
+cra2 eval --fixture review-per-file --json
+cra2 eval --cases-dir <dir>     # 指定评测用例目录（默认仓库 eval/cases）
+cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
+```
+
+评测框架不发起网络请求：使用真实 `@cra2/core`（会话/存储/权限/上下文/审查/运行器）配合 `eval/cases/*.json` 中的确定性脚本化 `ChatModelPort` 响应执行。每个用例声明内联输入文件/任务、脚本化模型步骤与预期断言，覆盖：findings 命中与 JSON 结构、`ReviewResult` 严格 schema 与单结果渲染（含校验失败重试一次与重试提示内容）、逐文件隔离审查（独立会话与文件提示）、Agent 工具 trace（工具调用约束、无重复/无死循环、模型调用上限、收尾调用禁用工具）、审批允许/拒绝/headless 自动拒绝、`max_rounds` 无工具收尾与前缀事件、durable 事件契约与 `tool.started/completed` 一一配对，以及 tokens / cached tokens（未知保持未知不写 0）/ 缓存命中率 / 耗时报告。评测用例属于可信配置（`--cases-dir`/`--fixture` 可载入外部 JSON）；review 输入路径被限制在临时工作区内，声明 `allowExec` 的 agent 用例会按权限模式在临时工作区执行本地命令；每用例默认 30 秒超时中止。失败用例退出码 1，参数或用例文件错误退出码 2。
 
 ## 工具与权限
 
@@ -94,9 +116,9 @@ cra2 uninstall                         # 分级确认卸载（只清数据目录
 
 - 数据目录：`CRA2_HOME` 或 `~/.cra2/`
 - `models.json`：供应商、base_url、key（可选）、模型清单（可含思考挡位与模型级 `temperature?`）；`settings.json`：**用户配置唯一真源**（权限默认、上下文阈值、命令超时等；读写均校验，无 SQLite settings 表）
-- 环境变量：`CRA2_<PROVIDER>_API_KEY`、`CRA2_MODEL`、`CRA2_BASE_URL`、`CRA2_HOME`、`CRA2_EXEC_TIMEOUT`（单位秒）、`CRA2_MAX_CONTEXT_TOKENS` 等；兼容回退旧 `CRA_*` 仅用于导入/过渡；命令超时优先级 `timeout_ms` > `settings.command.timeoutMs` > `CRA2_EXEC_TIMEOUT×1000` > 120000ms
-- API key 只存在于用户侧配置/环境变量（`env-vars.json` 仅登记变量名）与进程内存；仓库内任何文件不得出现真实密钥；配置 API 永不回传明文（仅掩码）
-- 首次配置：无配置启动进入 Web 引导；旧 `~/.cra/models.json` 可用 `cra2 config import` 只读导入
+- 环境变量：`CRA2_<PROVIDER>_API_KEY`、`CRA2_MODEL`、`CRA2_BASE_URL`、`CRA2_HOME`、`CRA2_EXEC_TIMEOUT`（单位秒）、`CRA2_MAX_CONTEXT_TOKENS`、`CRA2_PORT` 等；兼容回退旧 `CRA_*` 仅用于导入/过渡；命令超时优先级 `timeout_ms` > `settings.command.timeoutMs` > `CRA2_EXEC_TIMEOUT×1000` > 120000ms
+- API key 只存在于用户侧配置/环境变量（`env-vars.json` 仅登记变量名）与进程内存；选择环境变量存储时由 OS 持久化（Windows PowerShell 用户环境变量；POSIX shell 配置文件中的 `# >>> cra2 managed env >>>` 托管块），新开终端生效；仓库内任何文件不得出现真实密钥；配置 API 永不回传明文（仅掩码）
+- 首次配置：无配置启动进入 Web 引导；旧 `~/.cra/models.json` 可用 `cra2 config import` 只读导入；最小非交互修改可用 `cra2 config set default <Provider/model>` / `cra2 config set permissionMode <ask|auto|full>`
 
 ## 限制
 
@@ -111,15 +133,16 @@ cra2 uninstall                         # 分级确认卸载（只清数据目录
 ## 开发
 
 ```bash
-pnpm install
-pnpm -r typecheck
-pnpm -r lint
-pnpm -r test
-pnpm -r build
-pnpm test:e2e   # Playwright 关键路径（使用本机 Chrome，假 LLM fixture，无真实网络）
+pnpm install --frozen-lockfile   # 干净安装（锁定依赖）
+pnpm typecheck                   # 含 e2e tsconfig
+pnpm lint                        # 含 e2e 配置
+pnpm test                        # Vitest 全量（protocol/core/server/web/cli）
+pnpm build                       # 全包构建（含 Web dist 与 CLI dist）
+pnpm test:e2e                    # Playwright 关键路径（使用本机 Chrome，假 LLM fixture，无真实网络）
+pnpm cra2 eval                   # 离线评测用例（假模型，不联网）
 ```
 
-测试内禁止真实网络调用（LLM 一律 mock）。pnpm 11 需在根配置 `onlyBuiltDependencies` 允许 `better-sqlite3`、`@vscode/ripgrep` 等原生依赖构建（否则二进制不可用）。`AGENTS.md` 与 `docs/PROGRESS.md` 为本地维护的开发辅助文档，不随仓库分发。
+测试内禁止真实网络调用（LLM 一律 mock；评测仅使用脚本化模型）。pnpm 11 的原生依赖构建许可在 `pnpm-workspace.yaml` 的 `allowBuilds`（等价于 `onlyBuiltDependencies`）中显式允许 `better-sqlite3`、`@vscode/ripgrep`，干净安装后原生二进制可直接工作。`AGENTS.md` 与 `docs/PROGRESS.md` 为本地维护的开发辅助文档，不随仓库分发。
 
 ## 路线图
 
@@ -129,4 +152,4 @@ pnpm test:e2e   # Playwright 关键路径（使用本机 Chrome，假 LLM fixtur
 - [x] M3 上下文与记忆（含会话存储）
 - [x] M4 Agent 运行时与审查
 - [x] M5 服务端与 Web
-- [ ] M6 CLI、评测与收尾（含引导/卸载）
+- [x] M6 CLI、评测与收尾（含引导/卸载）

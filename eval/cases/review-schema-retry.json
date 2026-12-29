@@ -1,0 +1,71 @@
+{
+  "id": "review-schema-retry",
+  "title": "ReviewResult 契约校验失败后重试一次",
+  "description": "首次模型输出不符合 ReviewResultSchema（severity 非法），runner 带错误清单重试一次并成功得到合法结果。",
+  "kind": "review",
+  "input": {
+    "files": {
+      "divide_by_zero.py": "def divide(a, b):\n    return a / b\n"
+    },
+    "file": "divide_by_zero.py"
+  },
+  "request": {
+    "format": "json",
+    "permissionMode": "auto"
+  },
+  "script": [
+    {
+      "content": "{\"files\":[{\"file\":\"divide_by_zero.py\",\"findings\":[{\"severity\":\"critical\",\"location\":\"divide_by_zero.py:2\",\"issue\":\"可能除以零\",\"suggestion\":\"检查 b\"}],\"summary\":\"存在风险\"}],\"summary\":\"x\"}",
+      "usage": { "inputTokens": 900, "outputTokens": 120, "cachedTokens": 300 }
+    },
+    {
+      "content": "{\"files\":[{\"file\":\"divide_by_zero.py\",\"findings\":[{\"severity\":\"严重\",\"location\":\"divide_by_zero.py:2\",\"issue\":\"可能除以零\",\"suggestion\":\"在相除前检查分母是否为 0\",\"uncertain\":false}],\"summary\":\"存在除零风险\"}],\"summary\":\"发现除零风险\"}",
+      "usage": { "inputTokens": 1600, "outputTokens": 160, "cachedTokens": 700 }
+    }
+  ],
+  "expect": {
+    "exitCode": 1,
+    "review": {
+      "summaryMatches": "除零",
+      "minFiles": 1,
+      "files": [
+        {
+          "file": "divide_by_zero.py",
+          "minFindings": 1,
+          "findings": [
+            {
+              "severity": "严重",
+              "locationPrefix": "divide_by_zero.py:2",
+              "issueMatches": "除以零",
+              "suggestionMatches": "分母"
+            }
+          ]
+        }
+      ]
+    },
+    "contract": {
+      "reviewResultSchema": true,
+      "durableEventsValid": true
+    },
+    "trace": {
+      "minModelCalls": 2,
+      "maxModelCalls": 2,
+      "forbiddenTools": ["run_command"],
+      "approvalRequested": 0,
+      "callContains": [
+        { "call": 1, "role": "user", "contains": "divide_by_zero.py" },
+        { "call": 1, "role": "user", "contains": "def divide(a, b):" },
+        { "call": 2, "role": "user", "contains": "上一次输出未通过 ReviewResult JSON 契约校验" },
+        { "call": 2, "role": "user", "contains": "severity" }
+      ]
+    },
+    "cost": {
+      "maxInputTokens": 2600,
+      "maxOutputTokens": 300,
+      "maxTotalTokens": 3000,
+      "minCachedTokens": 1000,
+      "minCacheHitRate": 0.4,
+      "maxDurationMs": 15000
+    }
+  }
+}

@@ -1,0 +1,72 @@
+{
+  "id": "agent-max-rounds",
+  "title": "最大工具轮次护栏：无工具收尾调用与前缀变更事件",
+  "description": "maxRounds=1 时工具调用后触发一次无工具收尾调用，finishReason=max_rounds，记录 cache.prefix_changed(reason=max_rounds_finalize)，避免死循环。",
+  "kind": "agent",
+  "input": {
+    "files": {
+      "data.txt": "alpha\nbeta\n"
+    }
+  },
+  "request": {
+    "task": "读取 data.txt 并总结。",
+    "permissionMode": "auto",
+    "maxRounds": 1,
+    "headless": false,
+    "approvalPolicy": "none"
+  },
+  "script": [
+    {
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_read_data",
+          "name": "read_file",
+          "arguments": { "path": "data.txt" }
+        }
+      ],
+      "usage": { "inputTokens": 600, "outputTokens": 40, "cachedTokens": 150 }
+    },
+    {
+      "content": "摘要：文件包含 alpha 与 beta。",
+      "usage": { "inputTokens": 700, "outputTokens": 50, "cachedTokens": 200 }
+    }
+  ],
+  "expect": {
+    "agent": {
+      "finishReason": "max_rounds",
+      "textMatches": "摘要",
+      "fileChanges": [
+        {
+          "path": "data.txt",
+          "exists": true,
+          "contains": "alpha"
+        }
+      ]
+    },
+    "contract": {
+      "durableEventsValid": true,
+      "toolEventsPaired": true
+    },
+    "trace": {
+      "minModelCalls": 2,
+      "maxModelCalls": 2,
+      "requiredTools": ["read_file"],
+      "allowedTools": ["read_file"],
+      "forbiddenTools": ["run_command", "write_file", "edit_file"],
+      "approvalRequested": 0,
+      "maxToolErrors": 0,
+      "uniqueToolCalls": true,
+      "prefixChangeReason": "max_rounds_finalize",
+      "finalizeToolLess": true
+    },
+    "cost": {
+      "maxInputTokens": 1400,
+      "maxOutputTokens": 100,
+      "maxTotalTokens": 1600,
+      "minCachedTokens": 350,
+      "minCacheHitRate": 0.25,
+      "maxDurationMs": 20000
+    }
+  }
+}

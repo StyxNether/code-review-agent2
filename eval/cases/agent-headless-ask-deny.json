@@ -1,0 +1,76 @@
+{
+  "id": "agent-headless-ask-deny",
+  "title": "headless 环境下 ask 模式需要审批的动作自动拒绝",
+  "description": "headless=true 且 permissionMode=ask 时，write_file 不创建审批资源、不阻塞，直接返回自动拒绝原因。",
+  "kind": "agent",
+  "input": {
+    "files": {}
+  },
+  "request": {
+    "task": "创建 headless.txt。",
+    "permissionMode": "ask",
+    "maxRounds": 4,
+    "headless": true,
+    "approvalPolicy": "none"
+  },
+  "script": [
+    {
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_write_headless",
+          "name": "write_file",
+          "arguments": {
+            "path": "headless.txt",
+            "content": "blocked\n",
+            "purpose": "测试 headless 自动拒绝"
+          }
+        }
+      ],
+      "usage": { "inputTokens": 650, "outputTokens": 55, "cachedTokens": 180 }
+    },
+    {
+      "content": "非交互环境无法审批，未写入 headless.txt。",
+      "usage": { "inputTokens": 760, "outputTokens": 35, "cachedTokens": 210 }
+    }
+  ],
+  "expect": {
+    "agent": {
+      "finishReason": "stop",
+      "textMatches": "无法审批",
+      "fileChanges": [
+        {
+          "path": "headless.txt",
+          "exists": false
+        }
+      ]
+    },
+    "contract": {
+      "durableEventsValid": true,
+      "toolEventsPaired": true
+    },
+    "trace": {
+      "minModelCalls": 2,
+      "maxModelCalls": 2,
+      "requiredTools": ["write_file"],
+      "allowedTools": ["write_file", "read_file"],
+      "forbiddenTools": ["run_command"],
+      "approvalRequested": 0,
+      "approvalResolved": 0,
+      "approvalAllowed": 0,
+      "approvalDenied": 0,
+      "maxToolErrors": 1,
+      "toolResultContains": [
+        { "tool": "write_file", "contains": "非交互/headless 环境" }
+      ]
+    },
+    "cost": {
+      "maxInputTokens": 1500,
+      "maxOutputTokens": 120,
+      "maxTotalTokens": 1800,
+      "minCachedTokens": 390,
+      "minCacheHitRate": 0.25,
+      "maxDurationMs": 20000
+    }
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "id": "review-stdin-clean",
+  "title": "stdin 审查无问题（Markdown 输出）并保留未知缓存语义",
+  "description": "stdin 输入路径记为 <stdin>；Markdown 模式无严重问题退出码 0；usage 未提供 cachedTokens 时报告保持未知。",
+  "kind": "review",
+  "input": {
+    "stdin": "print(\"hello\")\n"
+  },
+  "request": {
+    "format": "markdown",
+    "permissionMode": "auto"
+  },
+  "script": [
+    {
+      "content": "{\"files\":[{\"file\":\"<stdin>\",\"findings\":[],\"summary\":\"未发现问题\"}],\"summary\":\"未发现明显问题\"}",
+      "usage": { "inputTokens": 800, "outputTokens": 90 }
+    }
+  ],
+  "expect": {
+    "exitCode": 0,
+    "review": {
+      "summaryMatches": "未发现",
+      "minFiles": 1,
+      "files": [
+        {
+          "file": "<stdin>",
+          "minFindings": 0
+        }
+      ]
+    },
+    "contract": {
+      "reviewResultSchema": true,
+      "durableEventsValid": true
+    },
+    "trace": {
+      "minModelCalls": 1,
+      "maxModelCalls": 1,
+      "forbiddenTools": ["run_command"],
+      "approvalRequested": 0,
+      "callContains": [
+        { "call": 1, "role": "user", "contains": "<stdin>" },
+        { "call": 1, "role": "user", "contains": "print(\"hello\")" }
+      ]
+    },
+    "cost": {
+      "maxInputTokens": 1000,
+      "maxOutputTokens": 200,
+      "maxTotalTokens": 1500,
+      "maxDurationMs": 15000
+    }
+  }
+}

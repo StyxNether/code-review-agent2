@@ -1,0 +1,67 @@
+{
+  "id": "review-inline-critical",
+  "title": "静态审查识别语法错误并输出严重问题",
+  "description": "inline 单文件审查；模型返回严格 ReviewResult JSON；--json 模式存在严重问题时退出码为 1。",
+  "kind": "review",
+  "input": {
+    "files": {
+      "syntax_error.py": "def broken(:\n    return 1\n"
+    },
+    "file": "syntax_error.py"
+  },
+  "request": {
+    "format": "json",
+    "allowExec": false,
+    "permissionMode": "auto"
+  },
+  "script": [
+    {
+      "content": "{\"files\":[{\"file\":\"syntax_error.py\",\"findings\":[{\"severity\":\"严重\",\"location\":\"syntax_error.py:1\",\"issue\":\"函数定义缺少右括号，存在语法错误\",\"suggestion\":\"补全参数列表的右括号\",\"uncertain\":false}],\"summary\":\"存在语法错误\"}],\"summary\":\"发现 1 个严重问题：语法错误\"}",
+      "usage": { "inputTokens": 1200, "outputTokens": 180, "cachedTokens": 600 }
+    }
+  ],
+  "expect": {
+    "exitCode": 1,
+    "review": {
+      "summaryMatches": "语法错误",
+      "minFiles": 1,
+      "files": [
+        {
+          "file": "syntax_error.py",
+          "minFindings": 1,
+          "findings": [
+            {
+              "severity": "严重",
+              "locationPrefix": "syntax_error.py:",
+              "issueMatches": "语法",
+              "suggestionMatches": "右括号"
+            }
+          ]
+        }
+      ]
+    },
+    "contract": {
+      "reviewResultSchema": true,
+      "durableEventsValid": true
+    },
+    "trace": {
+      "minModelCalls": 1,
+      "maxModelCalls": 1,
+      "forbiddenTools": ["run_command", "write_file", "edit_file", "apply_patch"],
+      "approvalRequested": 0,
+      "approvalResolved": 0,
+      "callContains": [
+        { "call": 1, "role": "user", "contains": "syntax_error.py" },
+        { "call": 1, "role": "user", "contains": "def broken(:" }
+      ]
+    },
+    "cost": {
+      "maxInputTokens": 1500,
+      "maxOutputTokens": 300,
+      "maxTotalTokens": 2000,
+      "minCachedTokens": 600,
+      "minCacheHitRate": 0.5,
+      "maxDurationMs": 15000
+    }
+  }
+}

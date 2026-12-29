@@ -1,0 +1,84 @@
+{
+  "id": "review-per-file",
+  "title": "目录逐文件隔离审查合并结果",
+  "description": "per-file 模式对两个文件分别建立独立会话与模型调用，合并同一 ReviewResult；存在严重问题时 JSON 退出码 1。",
+  "kind": "review",
+  "input": {
+    "files": {
+      "src/a.py": "def a(:\n    pass\n",
+      "src/b.py": "def b():\n    return 1\n"
+    },
+    "paths": ["src"]
+  },
+  "request": {
+    "format": "json",
+    "perFile": true,
+    "permissionMode": "auto"
+  },
+  "script": [
+    {
+      "content": "{\"files\":[{\"file\":\"a.py\",\"findings\":[{\"severity\":\"严重\",\"location\":\"a.py:1\",\"issue\":\"语法错误：函数定义缺少右括号\",\"suggestion\":\"补全右括号\",\"uncertain\":false}],\"summary\":\"存在语法错误\"}],\"summary\":\"a.py 有严重语法错误\"}",
+      "usage": { "inputTokens": 1100, "outputTokens": 100, "cachedTokens": 500 }
+    },
+    {
+      "content": "{\"files\":[{\"file\":\"b.py\",\"findings\":[{\"severity\":\"建议\",\"location\":\"b.py:2\",\"issue\":\"建议添加返回类型标注\",\"suggestion\":\"补充返回类型标注\",\"uncertain\":false}],\"summary\":\"仅有建议\"}],\"summary\":\"b.py 仅建议补充类型标注\"}",
+      "usage": { "inputTokens": 1150, "outputTokens": 80, "cachedTokens": 550 }
+    }
+  ],
+  "expect": {
+    "exitCode": 1,
+    "review": {
+      "summaryMatches": "逐文件",
+      "minFiles": 2,
+      "files": [
+        {
+          "file": "a.py",
+          "minFindings": 1,
+          "findings": [
+            {
+              "severity": "严重",
+              "locationPrefix": "a.py:",
+              "issueMatches": "语法"
+            }
+          ]
+        },
+        {
+          "file": "b.py",
+          "minFindings": 1,
+          "findings": [
+            {
+              "severity": "建议",
+              "locationPrefix": "b.py:",
+              "issueMatches": "类型"
+            }
+          ]
+        }
+      ]
+    },
+    "contract": {
+      "reviewResultSchema": true,
+      "durableEventsValid": true
+    },
+    "trace": {
+      "minModelCalls": 2,
+      "maxModelCalls": 2,
+      "forbiddenTools": ["run_command"],
+      "approvalRequested": 0,
+      "minDistinctSessions": 2,
+      "callContains": [
+        { "call": 1, "role": "user", "contains": "a.py" },
+        { "call": 1, "role": "user", "contains": "def a(:" },
+        { "call": 2, "role": "user", "contains": "b.py" },
+        { "call": 2, "role": "user", "contains": "def b():" }
+      ]
+    },
+    "cost": {
+      "maxInputTokens": 2400,
+      "maxOutputTokens": 250,
+      "maxTotalTokens": 3000,
+      "minCachedTokens": 1050,
+      "minCacheHitRate": 0.4,
+      "maxDurationMs": 20000
+    }
+  }
+}

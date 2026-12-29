@@ -1,0 +1,76 @@
+{
+  "id": "agent-approval-deny",
+  "title": "ask 模式审批拒绝时不写入文件",
+  "description": "permissionMode=ask 下 write_file 触发审批，审批处理器拒绝后返回结构化拒绝文本、文件不落盘并产生 approval.resolved(denied)。",
+  "kind": "agent",
+  "input": {
+    "files": {}
+  },
+  "request": {
+    "task": "创建 blocked.txt。",
+    "permissionMode": "ask",
+    "maxRounds": 4,
+    "headless": false,
+    "approvalPolicy": "deny"
+  },
+  "script": [
+    {
+      "content": "",
+      "toolCalls": [
+        {
+          "id": "call_write_denied",
+          "name": "write_file",
+          "arguments": {
+            "path": "blocked.txt",
+            "content": "blocked\n",
+            "purpose": "测试审批拒绝"
+          }
+        }
+      ],
+      "usage": { "inputTokens": 700, "outputTokens": 60, "cachedTokens": 220 }
+    },
+    {
+      "content": "审批被拒绝，未写入 blocked.txt。",
+      "usage": { "inputTokens": 820, "outputTokens": 35, "cachedTokens": 260 }
+    }
+  ],
+  "expect": {
+    "agent": {
+      "finishReason": "stop",
+      "textMatches": "拒绝",
+      "fileChanges": [
+        {
+          "path": "blocked.txt",
+          "exists": false
+        }
+      ]
+    },
+    "contract": {
+      "durableEventsValid": true,
+      "toolEventsPaired": true
+    },
+    "trace": {
+      "minModelCalls": 2,
+      "maxModelCalls": 2,
+      "requiredTools": ["write_file"],
+      "allowedTools": ["write_file", "read_file"],
+      "forbiddenTools": ["run_command"],
+      "approvalRequested": 1,
+      "approvalResolved": 1,
+      "approvalAllowed": 0,
+      "approvalDenied": 1,
+      "maxToolErrors": 1,
+      "toolResultContains": [
+        { "tool": "write_file", "contains": "审批被拒绝" }
+      ]
+    },
+    "cost": {
+      "maxInputTokens": 1700,
+      "maxOutputTokens": 120,
+      "maxTotalTokens": 2100,
+      "minCachedTokens": 480,
+      "minCacheHitRate": 0.25,
+      "maxDurationMs": 20000
+    }
+  }
+}

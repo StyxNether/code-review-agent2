@@ -74,7 +74,7 @@
 | 首次运行配置向导 | Web 首次启动引导（无配置时自动进入，见 §5.1） |
 | `review` | Web 审查页 + `cra2 review`（默认静态审查，见 §10.3、§14） |
 | `uninstall` | `cra2 uninstall`（新增，分级确认；只清理数据目录/artifacts/已登记环境变量，见 §14.1） |
-| 退出 REPL | 关闭浏览器标签；`cra2 serve` 前台 Ctrl+C 停止服务 |
+| 退出 REPL | 关闭浏览器标签（本地服务进程继续运行）；停止服务用 `cra2 serve` 终端 Ctrl+C 或结束进程 |
 
 ## 3. 总体架构
 
@@ -186,8 +186,8 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
   - `CRA2_<PROVIDER>_API_KEY`（规则同原项目：大写、非字母数字转 `_`、非 ASCII 剥离；空 stem 用哈希短码）；回退链 `CRA2_<P>_API_KEY` → `CRA_<P>_API_KEY` → `SE_CodeAgent`（仅当未显式禁用导入）；
   - `CRA2_HOME`、`CRA2_MODEL`、`CRA2_BASE_URL`、`CRA2_EXEC_TIMEOUT`（**单位秒**，沿用旧版语义）、`CRA2_MAX_CONTEXT_TOKENS`、`CRA2_PORT`。
 - 命令超时优先级：工具调用 `timeout_ms` > `settings.json` `command.timeoutMs` > `CRA2_EXEC_TIMEOUT × 1000` > 默认 `120000ms`（上限 `600000ms`）。
-- Key 存储：明文 `models.json` 或环境变量二选一；环境变量存储写入 `~/.cra2/env-vars.json` 登记（记录变量名与设置时间，不记录值），卸载/清理只清登记项；写入前覆盖保护（默认不覆盖非本程序所设变量）。配置 API 永不回传 key 明文（仅掩码）。
-- 首次配置（onboarding）：无配置（`models.json` 缺失或 default 无法解析）首次启动时，Web 自动进入引导向导：选择预设供应商 → 粘贴 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型 → 可选连通测试 → 完成并开始使用。`cra2 review` 无配置时打印可操作引导（启动 Web 引导 / `cra2 config set` / `cra2 config import`）并以退出码 2 结束；旧 `~/.cra/models.json` 可用 `cra2 config import` 或设置页一键导入（只读旧文件，不修改旧目录）。
+- Key 存储：明文 `models.json` 或环境变量二选一；环境变量存储写入 `~/.cra2/env-vars.json` 登记（记录变量名与设置时间，不记录值），卸载/清理只清登记项；写入前覆盖保护（默认不覆盖非本程序所设变量）。CLI 的 OS 持久化实现：Windows 通过 PowerShell `[Environment]::SetEnvironmentVariable(..., 'User')` 写用户环境变量；POSIX 在用户 shell 配置文件（`~/.zshrc`/`~/.bashrc`/`~/.profile`）维护 `# >>> cra2 managed env >>>` 托管块；新开终端生效。配置 API 永不回传 key 明文（仅掩码）。
+- 首次配置（onboarding）：无配置（`models.json` 缺失或 default 无法解析）首次启动时，Web 自动进入引导向导：选择预设供应商 → 粘贴 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型 → 可选连通测试 → 完成并开始使用。`cra2 review` 无配置时打印可操作引导（启动 Web 引导 / `cra2 config import` / 设置 `CRA2_<PROVIDER>_API_KEY` 环境变量）并以退出码 2 结束；旧 `~/.cra/models.json` 可用 `cra2 config import` 或设置页一键导入（只读旧文件，不修改旧目录）。
 
 ### 5.2 模型客户端
 
@@ -576,7 +576,7 @@ interface MemoryEntry {
 - 自动保留：每次消息/事件写入即持久化；进程重启后可恢复未完成 run（标记 `interrupted`，不自动重发请求）；pending approvals 按过期/取消处理（不自动放行）。
 - Undo：作废上一个 turn（逻辑提示词视图跳过该 turn 消息 + 追加 `turn.undone` 事件）；若逻辑前缀变化则发 `cache.prefix_changed`（`reason='undo'`）；该 turn 的文件变更按 `file_snapshots` 恢复（需确认）；不物理删除历史与事件。
 - 导出：`GET /api/sessions/:id/export?format=md|json` 与 Web 导出（含工具摘要、用量、findings）；导入仅支持本应用导出格式（可选）。
-- 清理/保留策略：按设置保留 N 个会话或容量上限；用户可删除 artifacts；`cra2 uninstall` 清理整个数据目录（§14.1）。
+- 清理/保留策略：会话、消息与事件持久保存在数据目录；用户可通过 Web 或 `cra2 sessions delete` 删除会话；`cra2 uninstall` 清理整个数据目录（§14.1）；v1 不实现按数量/容量的自动淘汰。
 
 ## 12. 服务端 API 与事件协议
 
@@ -600,7 +600,7 @@ interface MemoryEntry {
 | `GET /api/bootstrap` | 启动快照：配置摘要（key 掩码）、`needsOnboarding`、workspace、会话列表、默认权限模式、环境快照 |
 | `GET /api/config` | 配置读取（`settings.json`/`models.json` 为真源；key 仅掩码） |
 | `PUT /api/config` | 配置写入：先 Zod 校验再原子写；**API key 永不返回明文**；`api_key` 省略=保持不变，显式 `null`=清除，空字符串=422；校验失败不落盘 |
-| `POST /api/config/test` | 供应商连通自检（probe；CLI 接线在 M6） |
+| `POST /api/config/test` | 供应商连通自检（probe；`cra2 config test` 复用同一 core probe） |
 | `GET/POST /api/workspaces` | 列/添加工作区（添加校验目录存在） |
 | `GET/POST /api/sessions` | 会话列表/新建 |
 | `GET/PATCH/DELETE /api/sessions/:id` | 查看；`PATCH` 接受 `{title?, modelRef?, permissionMode?}`（模型切换保留历史、发 `session.model_changed`、重估预算；权限切换发 `permission.mode_changed`）；删除 |
@@ -693,12 +693,12 @@ interface EphemeralEvent<T = unknown> {
 
 ## 13. Web 界面
 
-- 布局：左侧（工作区切换、会话列表/搜索、新建会话、审查入口、设置、帮助）；主区（对话/审查/文件视图）；右侧可折叠面板（计划 TODO、工具时间线、变更文件/diff、用量与缓存命中、上下文 epoch/压缩信息）。
+- 布局：左侧（工作区切换、会话列表/搜索、新建会话、审查入口、设置、帮助）；主区（对话/审查/文件视图）；右侧面板（计划 TODO、工具时间线、变更文件/diff、用量与缓存命中、上下文 epoch/压缩信息；v1 固定展开，无可折叠控制）。
 - **首次启动引导（onboarding）**：无配置时 `GET /api/bootstrap` 返回 `needsOnboarding`，Web 自动进入向导：选择预设供应商 → 输入 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型 → 可选连通测试 → 完成并进入会话。
-- 对话：流式 Markdown（代码块高亮、行号定位、`文件:行号` 可点击打开）；工具卡片（工具名、参数摘要、状态、耗时、结果截断预览/完整输出链接）；过程叙述与最终回答视觉分层；错误可读。
+- 对话：流式 Markdown（安全渲染、代码块带语言类名与行号；v1 未做语法高亮与 `文件:行号` 点击跳转）；工具卡片（工具名、参数摘要、状态、耗时、结果截断预览；完整输出落盘 artifacts，Web 暂未提供下载入口）；过程叙述与最终回答视觉分层；错误可读。
 - 模型切换：对话顶部/侧栏模型选择器，切换调用 `PATCH /api/sessions/:id`（保留历史、显示 `session.model_changed`、重估预算并在需要时提示压缩）；不等同于新建会话。
 - 审批弹窗：**目的**（`purpose`）、命令/操作、风险原因（含 low/medium/high）、cwd、diff/文件预览、`本次允许` / `本会话允许同类` / `拒绝并说明`；多个 pending 队列；刷新/重连恢复；键盘可达；凭证值仅掩码展示。
-- 权限模式选择器：新会话前可选；会话内可切（切换需确认并记录，发 `permission.mode_changed`）；显示当前模式；`full` 时仍提示凭证/工作区外门禁。
+- 权限模式选择器：会话内可切换（切换需确认并记录，发 `permission.mode_changed`）；新建会话继承 `settings.json` 默认权限模式；显示当前模式；`full` 时仍提示凭证/工作区外门禁。
 - 变更/回滚：每轮变更文件列表 + 统一 diff；撤销该轮（基于 `file_snapshots` 恢复/补偿）需确认（对应 `/undo`）。
 - 审查页：输入路径/粘贴代码/选目录；默认静态审查（可显式开启执行）；结果显示为按文件/严重级别过滤的 findings 列表；查看同一结构化结果的 Markdown/JSON 导出；一键进入修复会话。
 - 文件页：树浏览 + 只读查看（含编码/行号提示）+ 变更对比。
@@ -715,15 +715,15 @@ interface EphemeralEvent<T = unknown> {
 | 命令 | 行为 |
 |------|------|
 | `cra2` / `cra2 serve` | 启动本地 Hono 服务（默认随机端口、打印一次性 URL、打开默认浏览器；`--port`、`--no-open`；前台运行，Ctrl+C 优雅退出）；无配置首次启动时浏览器进入 Web 引导（onboarding），`serve --no-open` 打印引导 URL |
-| `cra2 review <path...> \| -` | 非交互审查：`-o/--out <md>`、`--json`、`--per-file`、`--model/--provider/--thinking`、`--permission ask\|auto\|full`（默认 `auto`）、`--no-exec`（默认）/`--allow-exec`。默认静态审查（不启用 `run_command`）；无交互环境下任何需审批动作一律 DENY 并附原因，绝不阻塞。路径根：单目录=该目录、多路径=公共父目录、单文件=父目录、stdin=cwd；越界/数据目录/凭证策略仍生效；报告路径 POSIX 相对根，stdin 为 `<stdin>`。内部始终产出并校验同一 `ReviewResult`，再渲染 Markdown 或 `--json`；stdout 仅结果/JSON，错误走 stderr；无配置打印引导并退出 2；退出码 0/1/2 |
-| `cra2 config [test\|import\|set]` | 非交互配置摘要/连通自检（调用 core probe API）/导入旧 `~/.cra`/最小 `set`（如 `config set default Provider/model`）；交互式配置在 Web 完成 |
-| `cra2 sessions [list\|show\|export\|delete]` | 会话管理（列表/查看/导出 Markdown/JSON/删除） |
-| `cra2 eval [--fixture]` | 运行评测（fixture 检查、用量/缓存报告；详见 §15） |
+| `cra2 review <path...> \| -` | 非交互审查：`-o/--out <md>`、`--json`、`--per-file`、`--model/--provider/--thinking`、`--max-rounds <n>`、`--permission ask\|auto\|full`（默认 `auto`）、`--no-exec`（默认）/`--allow-exec`。默认静态审查（不启用 `run_command`）；无交互环境下任何需审批动作一律 DENY 并附原因，绝不阻塞。路径根：单目录=该目录、多路径=公共父目录、单文件=父目录、stdin=cwd；越界/数据目录/凭证策略仍生效；报告路径 POSIX 相对根，stdin 为 `<stdin>`。内部始终产出并校验同一 `ReviewResult`，再渲染 Markdown 或 `--json`；stdout 仅结果/JSON，错误走 stderr；无配置打印引导并退出 2；退出码 0/1/2 |
+| `cra2 config [show\|test\|import\|set]` | 非交互配置摘要（`show --json` 掩码快照）/连通自检（调用 core probe API）/导入旧 `~/.cra`/最小 `set`（`config set default Provider/model`、`config set permissionMode ask\|auto\|full`）；交互式配置在 Web 完成 |
+| `cra2 sessions [list\|show\|export\|delete]` | 会话管理（列表 `--all/--json`/查看/导出 Markdown 或 JSON 到 stdout 或 `-o` 文件/删除需 `--yes` 或交互确认） |
+| `cra2 eval [--fixture <name\|file>] [--cases-dir <dir>] [--json] [-o <file>]` | 运行评测（`eval/cases/*.json` 确定性断言、契约、trace、用量/缓存报告；详见 §15） |
 | `cra2 uninstall` | 分级确认卸载（见 §14.1） |
 | `cra2 --version` / `--help` | 版本/帮助 |
 
-- CLI 不直接 import server/web 内部实现（可启动 server 通过子进程或调用 server 导出函数）；核心逻辑全在 core；`cra2 review` 不依赖浏览器与前端。
-- M1 在 core 暴露配置 probe API（含假 HTTP 测试）；CLI 接线（`cra2 config test` 等）在 M6 完成。
+- CLI 不直接 import server/web 内部实现（可启动 server 通过子进程或调用 server 导出函数）；核心逻辑全在 core；`cra2 review` 不依赖浏览器与前端。CLI 通过可注入 I/O、env writer、`startServer`、模型工厂与 probe 实现无网络可测试。
+- M1 在 core 暴露配置 probe API（含假 HTTP 测试）；M6 完成 CLI 接线（`cra2 config test` 直接调用 core `probe`）。
 - 环境变量 `CRA2_HOME` 覆盖数据目录（测试隔离）；所有输出 UTF-8（Windows 控制台配置）。
 
 ### 14.1 `cra2 uninstall` 规格
@@ -734,22 +734,23 @@ interface EphemeralEvent<T = unknown> {
   2. 确认删除数据目录（含 DB、artifacts、记忆镜像、配置）？**默认 Y**（沿用旧版数据删除默认值）；选 N 中止且不删除任何内容。
   3. 若存在已登记环境变量：逐个列出并确认清除（仅 `env-vars.json` 中登记的 `CRA2_*` 变量）？**默认 N**；绝不清理未登记变量。
 - **运行中服务**：检测数据目录内的服务器锁/实例标记；若有其他 `cra2` 服务进程正在运行，**拒绝卸载**并提示先停止服务（`cra2 serve` 终端 Ctrl+C 或结束进程）后重试，避免删除活动数据库；退出码 2。
-- 执行：删除数据目录（递归，仅限解析后的 `CRA2_HOME`/`~/.cra2` 真实路径）；按 M1 的环境变量存储机制清除已确认的登记变量并更新/删除 `env-vars.json`；打印已删除/保留项摘要与退出码 `0`。
+- 执行：删除数据目录（递归，仅限解析后的 `CRA2_HOME`/`~/.cra2` 真实路径）；按 M1 的环境变量存储机制清除已确认的登记变量并更新/删除 `env-vars.json`；打印已删除/保留项摘要与退出码 `0`。若环境变量清除失败则保留数据目录与 `env-vars.json` 并退出 `1`（便于修复后重试）。
+- **安全护栏**：拒绝数据目录为文件系统根目录、等于或包含当前工作目录/用户主目录、包含 `.git` 的 Git 仓库目录、或符号链接/联接点；只清除 `env-vars.json` 中登记且以 `CRA2_` 前缀开头的变量（其他登记项列出但不触碰）；所有确认完成后、执行任何变更前原子获取 `server.lock`（服务在确认期间启动则拒绝卸载且不删除任何内容，退出码 2）；锁文件存在但无法解析时拒绝并提示手动检查。
 - 非交互/无 TTY 环境：拒绝执行、打印说明并退出 2（v1 不提供静默 `--yes`）。
 
 ## 15. 测试与评测
 
 - **Vitest**：单元（协议/工具/编码/匹配/权限/上下文/记忆/usage 解析）、契约（事件 envelope、JSON schema、API 路由类型）、集成（假 LLM 驱动真实 core + 内存/SQLite 存储）。
 - **假 LLM**：实现 `ScriptedChatModel`（脚本化响应、流式分片、tool_calls、usage 含 cached tokens；脚本耗尽抛错防假通过）；测试禁止真实网络（socket 拦截或 mock）；预设/temperature/thinking 用假 HTTP 检查请求体（§5.4）。
-- **fixtures**：保留并扩充 buggy_samples（syntax_error.py、infinite_loop.py、divide_by_zero.py、empty.py、note.txt、binary.bin、UTF-16/GBK/CRLF/超长行/无换行 JSON 等）与 `patches/`；黄金断言。
+- **fixtures**：评测用例 `eval/cases/*.json` 内联输入文件/任务/脚本化模型响应/黄金断言（review 与 agent 两类，覆盖 findings、schema 重试、逐文件、工具 trace、审批 allow/deny/headless、max_rounds 收尾、契约、token/缓存/耗时）；单元/集成测试在临时目录内联构造 syntax_error/divide_by_zero/编码（UTF-16/GBK/CRLF/超长行/无换行 JSON）/二进制等样本与 patches，不依赖外部 fixture 目录。
 - **工具与存储专项**：apply_patch 预校验全成全败、提交中途失败回滚、journal 启动恢复；edit_file v1 归一化行映射/多匹配/`replace_all`/NFKC 反例；write/edit/apply_patch 快照与按 turn 恢复；SQLite WAL/迁移/单写者 seq 与 `UNIQUE(session_id, seq)`；settings.json 校验/原子写/备份；FTS5 trigram 中文与 LIKE 回退（短查询）。
 - **上下文与记忆专项**：注入消息按字面持久化（seq/kind/epoch/covers_seq）、压缩新 epoch 不编辑旧行、仅用存字节重建、undo 触发 `cache.prefix_changed`、指纹/缓存统计；pinned 1.5k 预算截断、recall top 8/2k 上限、隔离候选不注入、软删除过滤、Memory 镜像重建。
 - **审查与 CLI 专项**：单一 `ReviewResult` 渲染 md/json、校验重试一次、`--per-file`、默认静态/`--allow-exec`、headless 审批 DENY、审查根与 POSIX 相对化、无配置退出 2；`cra2 uninstall` 默认确认值/运行服务拒绝/只清登记变量（临时目录测试）。
 - **API/SSE 专项**：durable seq 事务与唯一约束、`Last-Event-ID` 只重放 durable、ephemeral 无 seq；`clientMessageId` 幂等与 409、审批已处理 409、`PUT /api/config` key 语义、`PATCH /api/sessions/:id` 模型切换；onboarding bootstrap 标记。
 - **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、审查页、设置、会话导出；Windows 可运行。
-- **评测（eval）**：`cra2 eval` 读取 `eval/cases/*.json`（任务、输入文件、预期断言：JSON 结构、文件变更/测试通过、findings 命中；trace 检查：工具调用约束、无死循环、审批行为；成本/缓存：tokens、cached tokens、耗时）；输出 JSON/Markdown 报告；LLM Rubric 仅作可选非 CI 工具。
+- **评测（eval）**：`cra2 eval` 读取 `eval/cases/*.json`（严格校验的声明式用例：任务、内联输入文件、脚本化模型响应、预期断言：JSON 结构、文件变更、findings 命中；trace 检查：工具调用约束、模型调用上限/无重复循环、审批请求/允许/拒绝与 headless 自动拒绝、max_rounds 收尾前缀事件与收尾调用禁用工具、关键提示消息内容、模型调用内容、逐文件独立会话数；契约：ReviewResult 严格 schema 与单一结果渲染、durable 事件 envelope/payload schema、tool.started/completed 一一配对；成本/缓存：tokens、cached tokens（未知不写 0）、cacheHitRate、耗时）；用真实 core + 确定性脚本化假模型执行，评测框架不发起网络请求（用例为可信配置，review 输入路径限制在临时工作区内；极少数声明 allowExec 的自定义用例可在临时工作区执行本地命令）；每用例默认 30s 超时中止；输出 JSON/Markdown 报告，失败用例退出码 1，用例文件/参数/重复 id 错误退出码 2；LLM Rubric 仅作可选非 CI 工具（v1 未接入）。
 - 质量门禁：`pnpm -r typecheck`、`pnpm -r lint`、`pnpm -r test` 全绿；禁止空测试集；提交前自测。
-- **pnpm 原生依赖构建**：pnpm 11 默认不执行依赖构建脚本；根 `package.json`/`pnpm-workspace.yaml` 的 `onlyBuiltDependencies` 须显式允许 `better-sqlite3`、`@vscode/ripgrep` 等原生依赖，否则安装后二进制不可用；干净安装演练须验证。
+- **pnpm 原生依赖构建**：pnpm 11 默认不执行依赖构建脚本；须在 `pnpm-workspace.yaml` 显式允许 `better-sqlite3`、`@vscode/ripgrep` 等原生依赖（pnpm 11 实际配置键为 `allowBuilds`，对应旧版 `onlyBuiltDependencies`），否则安装后二进制不可用；干净安装（`pnpm install --frozen-lockfile`）与构建演练已验证。
 
 ## 16. 关键决策记录（ADR）
 
@@ -782,7 +783,7 @@ interface EphemeralEvent<T = unknown> {
 - 上下文压缩有损：保留摘要/原始轨迹与旧 epoch 行；关键约束在状态栏与记忆中双重保留；摘要上限 4000 tokens 可能丢失细节，原始消息仍可查。
 - Windows 无原生 POSIX 信号/进程组语义：进程树终止用 `taskkill`，需真机测试；不被支持的 shell 需给出可诊断错误。
 - SQLite FTS5 trigram 分词器依赖 SQLite ≥3.34；旧运行时须检测版本并在不满足时报错/降级说明；<3 字符中文查询走 LIKE 回退性能有限。
-- pnpm 11 默认不运行原生依赖构建脚本；未配置 `onlyBuiltDependencies`（`better-sqlite3`、`@vscode/ripgrep`）时安装后二进制不可用（§15）。
+- pnpm 11 默认不运行原生依赖构建脚本；未配置 `allowBuilds`（旧键 `onlyBuiltDependencies`；`better-sqlite3`、`@vscode/ripgrep`）时安装后二进制不可用（§15）。
 - `cra2 review` 默认静态审查（不执行命令）；`--allow-exec` 在 headless 下按权限拒绝需审批动作，能力弱于 Web 交互审查。
 
 ## 18. 里程碑（H1）
@@ -795,7 +796,7 @@ interface EphemeralEvent<T = unknown> {
 | M3 | 上下文与记忆 **+ 会话存储**：扩展 SQLite schema（sessions/messages/turns/runs/events/call_usage/memories+FTS trigram/memory_events/context_snapshots）、ContextManager（固定前缀、尾部注入持久化、epoch、双指纹、压缩、仅存字节重建）、MemoryService（SQLite 真源、只读 Markdown 镜像、隔离候选、FTS5 中文 + LIKE 回退、pinned/recall）、SessionStore 会话管理与 undo/导出逻辑 | 上下文布局/压缩/epoch/缓存与指纹测试；记忆写入/冲突/隔离/软删除/召回/脱敏/镜像重建测试；会话 CRUD/undo/导出 |
 | M4 | Agent 运行时与审查：TaskRuntime + SessionAgent 包装、createAgent 封装、middleware 护栏（含 max_rounds_finalize 收尾例外）、事件流（durable/ephemeral）、取消/undo/回滚、ReviewRunner（三种形态、默认静态/`--allow-exec`/`--per-file`、headless 拒绝语义、单一 ReviewResult、报告与退出码）、`reviews` 表与迁移 | 假模型端到端（多轮/工具/审批/取消/回滚/达限收尾/前缀事件）；审查 golden 测试与 headless 权限拒绝 |
 | M5 | 服务端与 Web：Hono 薄层（HTTP/SSE/静态/认证/请求编排，调用 core 服务）、REST 契约（错误 envelope、幂等/409、PATCH 模型切换、导出、config PUT key 语义、memory/reviews 端点）、SSE durable 重放 + ephemeral；React 全部页面（首次引导、会话/模型切换、审批/文件/diff/审查/记忆/设置/用量/帮助） | 契约测试（含 SSE 重放/认证/审批/幂等）+ Playwright 关键路径；无 XSS/CSP 配置检查 |
-| M6 | CLI、引导/卸载、评测与收尾：`cra2` 各子命令（review 选项与静态默认、config test/import/set、sessions、eval）、`cra2 uninstall`（§14.1）、无配置引导、旧配置导入演示、文档回填、打包演练、干净安装验证（含 onlyBuiltDependencies）、原版功能对照核对 | CLI 与 uninstall 测试；eval 报告；README/Design 与实现一致；全量回归 |
+| M6 | CLI、引导/卸载、评测与收尾：`cra2` 各子命令（review 选项与静态默认、config test/import/set、sessions、eval）、`cra2 uninstall`（§14.1）、无配置引导、旧配置导入演示、文档回填、打包演练、干净安装验证（含原生依赖构建许可 `allowBuilds`/旧键 `onlyBuiltDependencies`）、原版功能对照核对 | CLI 与 uninstall 测试；eval 报告；README/Design 与实现一致；全量回归 |
 
 （M1–M6 的详细起始提示词存放在本地 `docs/PROGRESS.md`。）
 
@@ -830,7 +831,7 @@ interface CoreRuntime {
     executor: ToolExecutor;
   };
   permission: PermissionEngineFactory;        // 规则/风险分类/审批，可注入 ApprovalStore
-  memory: MemoryStoreFactory;                 // 项目/用户通用记忆端口；不承载 H2 角色记忆
+  memory: CoreMemoryPort;                     // 项目/用户通用记忆端口（store + createService）；不承载 H2 角色记忆
   storage: SqliteStorageFactory;              // 打开 DB、迁移、repository、单写者事务（H2 可不使用 H1 schema）
   context: ContextBuilder;                    // 纯函数上下文帮助器
   createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime;
@@ -841,12 +842,15 @@ function createCore(options: CoreOptions): Promise<CoreRuntime>;
 
 interface TaskRuntimeOptions {
   llm: ChatModelPort;
-  tools?: ToolDefinition[];                   // 默认工具集，可被 runTask.tools 覆盖
+  tools?: readonly ToolDef[];                 // 默认工具集，可被 runTask.tools 覆盖
   permission: PermissionEngine;
-  storage?: SqliteStorageFactory;             // H2 可注入自己的存储，不强依赖 H1 DB
+  storage?: Storage | { readonly current?: Storage }; // H1 存储或暴露 .current 的工厂；H2 可不传
   memory?: MemoryPort;                        // 通用记忆端口；H2 角色记忆由 H2 自主实现
   eventSink?: (event: CoreEvent) => void;
-  context?: ContextBuilderOptions;
+  context?: ContextBuilder;
+  // 其余可选字段（workspace/dataDir/projectId/env/timeoutSources/snapshots/
+  // patchJournals/tracker/approvalHandler/headless/maxRounds）以 core 实际导出为准；
+  // createCore 创建的 runtime 已绑定 storage/context/tools/env/dataDir 默认值。
 }
 
 interface TaskRuntime {
