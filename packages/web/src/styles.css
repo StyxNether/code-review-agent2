@@ -20,6 +20,19 @@
   --warning: #a16207;
   --warning-soft: #fff6dd;
   --code-bg: #f1f4fa;
+  --hl-keyword: #9b2393;
+  --hl-string: #0a7d4a;
+  --hl-number: #a15c00;
+  --hl-comment: #5c6773;
+  --hl-function: #1d5fbf;
+  --hl-type: #8a5300;
+  --hl-variable: #7a3e9d;
+  --hl-attr: #1f6f5c;
+  --hl-tag: #1d6b42;
+  --hl-meta: #6f42c1;
+  --hl-builtin: #0550ae;
+  --hl-addition: #18794e;
+  --hl-deletion: #c0392b;
   --shadow: 0 1px 2px rgba(20, 32, 60, 0.05), 0 4px 16px rgba(20, 32, 60, 0.04);
   --shadow-lg: 0 20px 50px rgba(15, 25, 45, 0.25);
   --ring: 0 0 0 3px rgba(59, 110, 246, 0.18);
@@ -47,6 +60,19 @@
     --warning: #e7ba58;
     --warning-soft: #352b12;
     --code-bg: #0f1721;
+    --hl-keyword: #ff7b72;
+    --hl-string: #7ee787;
+    --hl-number: #f2cc60;
+    --hl-comment: #8b949e;
+    --hl-function: #79c0ff;
+    --hl-type: #ffa657;
+    --hl-variable: #e2c08d;
+    --hl-attr: #a5d6ff;
+    --hl-tag: #7ee787;
+    --hl-meta: #d2a8ff;
+    --hl-builtin: #79c0ff;
+    --hl-addition: #58c98b;
+    --hl-deletion: #f4756d;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.22);
     --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.55);
     --ring: 0 0 0 3px rgba(111, 155, 255, 0.22);
@@ -1265,6 +1291,96 @@ pre {
 
 .code-line-text {
   white-space: pre;
+}
+
+/* Local syntax highlighting tokens (highlight.js classes, themed via vars) */
+.code-block .hljs-comment,
+.code-block .hljs-quote {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+
+.code-block .hljs-keyword,
+.code-block .hljs-selector-tag,
+.code-block .hljs-literal,
+.code-block .hljs-doctag,
+.code-block .hljs-meta .hljs-keyword {
+  color: var(--hl-keyword);
+}
+
+.code-block .hljs-string,
+.code-block .hljs-regexp,
+.code-block .hljs-char,
+.code-block .hljs-template-tag {
+  color: var(--hl-string);
+}
+
+.code-block .hljs-number,
+.code-block .hljs-symbol,
+.code-block .hljs-bullet,
+.code-block .hljs-link {
+  color: var(--hl-number);
+}
+
+.code-block .hljs-title,
+.code-block .hljs-title.function_,
+.code-block .hljs-function {
+  color: var(--hl-function);
+}
+
+.code-block .hljs-title.class_,
+.code-block .hljs-type,
+.code-block .hljs-class,
+.code-block .hljs-params {
+  color: var(--hl-type);
+}
+
+.code-block .hljs-variable,
+.code-block .hljs-template-variable,
+.code-block .hljs-property,
+.code-block .hljs-selector-class,
+.code-block .hljs-selector-id,
+.code-block .hljs-selector-pseudo {
+  color: var(--hl-variable);
+}
+
+.code-block .hljs-attr,
+.code-block .hljs-attribute,
+.code-block .hljs-selector-attr {
+  color: var(--hl-attr);
+}
+
+.code-block .hljs-tag,
+.code-block .hljs-name,
+.code-block .hljs-section {
+  color: var(--hl-tag);
+}
+
+.code-block .hljs-meta,
+.code-block .hljs-meta .hljs-string {
+  color: var(--hl-meta);
+}
+
+.code-block .hljs-built_in,
+.code-block .hljs-builtin-name,
+.code-block .hljs-variable.language_ {
+  color: var(--hl-builtin);
+}
+
+.code-block .hljs-addition {
+  color: var(--hl-addition);
+}
+
+.code-block .hljs-deletion {
+  color: var(--hl-deletion);
+}
+
+.code-block .hljs-emphasis {
+  font-style: italic;
+}
+
+.code-block .hljs-strong {
+  font-weight: 600;
 }
 
 .markdown table {
