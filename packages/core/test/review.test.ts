@@ -728,4 +728,44 @@ describe('review runner', () => {
       env.storage.close();
     }
   });
+
+  it('masks obvious secrets in persisted report artifacts and review records', async () => {
+    const env = setupReview('review-secret-mask', [
+      {
+        content: reviewJson({
+          file: 'a.py',
+          findings: [
+            {
+              severity: '严重',
+              issue: '发现泄露的 sk-test-secret-123456',
+              suggestion: '移除 password=supersecret',
+            },
+          ],
+          summary: '摘要包含 sk-test-secret-123456',
+          topSummary: '包含 sk-test-secret-123456',
+        }),
+      },
+    ]);
+    try {
+      writeText(env.base.root, 'a.py', 'print(1)\n');
+      const result = await env.runner.run({
+        paths: ['a.py'],
+        cwd: env.base.root,
+        format: 'markdown',
+      });
+      expect(result.result.summary).toContain('sk-***');
+      expect(result.result.summary).not.toContain('sk-test-secret-123456');
+      expect(result.result.files[0]?.summary).not.toContain('sk-test-secret-123456');
+      expect(result.result.files[0]?.findings[0]?.issue).not.toContain('sk-test-secret-123456');
+      expect(result.result.files[0]?.findings[0]?.suggestion).not.toContain('supersecret');
+      const onDisk = readFileSync(result.reportPath, 'utf8');
+      expect(onDisk).not.toContain('sk-test-secret-123456');
+      expect(onDisk).not.toContain('supersecret');
+      const stored = env.storage.reviews.getByRunId(result.runId);
+      expect(JSON.stringify(stored)).not.toContain('sk-test-secret-123456');
+      expect(JSON.stringify(stored)).not.toContain('supersecret');
+    } finally {
+      env.storage.close();
+    }
+  });
 });

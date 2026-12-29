@@ -10,6 +10,7 @@ import { readFile } from '../files/read-file.js';
 import type { ReadTracker } from '../files/read-tracker.js';
 import type { MemoryService } from '../memory/service.js';
 import { createPermissionEngine, type PermissionEngine } from '../permissions/engine.js';
+import { maskSecrets } from '../permissions/redact.js';
 import type { SessionRecord } from '../session/types.js';
 import type { Storage } from '../storage/index.js';
 import type { ToolDef } from '../tools/types.js';
@@ -422,8 +423,23 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
     format: 'markdown' | 'json';
     usage: UsageSummary;
   }): Promise<ReviewRunResult> {
-    const markdown = renderReviewMarkdown(input.result);
-    const json = renderReviewJson(input.result);
+    // Mask obvious secret patterns before the result touches reports/DB/UI so
+    // artifacts never persist credential-like text verbatim.
+    const result: ReviewResult = {
+      ...input.result,
+      summary: maskSecrets(input.result.summary),
+      files: input.result.files.map((file) => ({
+        ...file,
+        summary: maskSecrets(file.summary),
+        findings: file.findings.map((finding) => ({
+          ...finding,
+          issue: maskSecrets(finding.issue),
+          suggestion: maskSecrets(finding.suggestion),
+        })),
+      })),
+    };
+    const markdown = renderReviewMarkdown(result);
+    const json = renderReviewJson(result);
     const report = input.format === 'json' ? json : markdown;
     const reportDir = options.reportDir ?? path.join(dataDir, 'artifacts', 'reviews');
     mkdirSync(reportDir, { recursive: true, mode: 0o700 });
@@ -438,7 +454,7 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
       workspaceId: input.workspaceId,
       kind: input.kind,
       target: input.target,
-      result: input.result,
+      result,
       reportPath,
     });
     return {
@@ -447,13 +463,13 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
       sessionId: input.sessionId,
       kind: input.kind,
       target: input.target,
-      result: input.result,
+      result,
       format: input.format,
       markdown,
       json,
       report,
       reportPath,
-      exitCode: computeReviewExitCode(input.result, input.format),
+      exitCode: computeReviewExitCode(result, input.format),
       usage: input.usage,
     };
   }
