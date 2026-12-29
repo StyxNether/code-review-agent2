@@ -6,12 +6,21 @@ import {
   SendMessageRequestSchema,
   SessionCreateRequestSchema,
   SessionPatchRequestSchema,
+  ToolArtifactParamsSchema,
+  ToolArtifactResponseSchema,
   UndoRequestSchema,
   type SendMessageResponse,
   type SessionDetailResponse,
+  type ToolArtifactResponse,
   type UndoResponse,
 } from '@cra2/protocol';
-import { ConfigError, maskSecrets, type SessionRecord, type SessionRunResult } from '@cra2/core';
+import {
+  ConfigError,
+  maskSecrets,
+  readToolArtifact,
+  type SessionRecord,
+  type SessionRunResult,
+} from '@cra2/core';
 import type { ServerContext } from '../context.js';
 import { ApiError } from '../errors.js';
 import { parseWith, readJsonBody, requireParam, requireWorkspaceRecord } from '../http.js';
@@ -474,6 +483,48 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
       .map(toEventEnvelope);
     const latestSeq = ctx.storage.sessions.listEvents(sessionId).at(-1)?.seq ?? 0;
     return c.json({ events, latestSeq });
+  });
+
+  app.get('/api/sessions/:id/artifacts/:toolCallId', (c: Context) => {
+    // Validate both ids against the strict whitelist before touching the
+    // session store or filesystem (rejects traversal/dot segments/odd chars).
+    const params = parseWith(
+      ToolArtifactParamsSchema,
+      { sessionId: requireParam(c, 'id'), toolCallId: requireParam(c, 'toolCallId') },
+      '完整输出标识参数不正确',
+    );
+    requireSession(ctx, params.sessionId);
+    const artifact = readToolArtifact(ctx.dataDir, params.sessionId, params.toolCallId);
+    switch (artifact.kind) {
+      case 'invalid_id':
+        throw new ApiError(
+          422,
+          'invalid_artifact_id',
+          '完整输出标识格式不正确（仅允许字母、数字、下划线与连字符）',
+        );
+      case 'not_found':
+        throw new ApiError(404, 'artifact_not_found', '完整输出不存在或已不可用');
+      case 'too_large':
+        throw new ApiError(
+          413,
+          'artifact_too_large',
+          `完整输出超过预览/下载上限（${Math.round(artifact.maxBytes / (1024 * 1024))} MiB）`,
+        );
+      case 'not_text':
+        throw new ApiError(422, 'artifact_not_text', '完整输出不是有效的文本内容，无法预览或下载');
+      case 'ok': {
+        // Response shape is validated against the shared protocol schema and
+        // never includes a server filesystem path.
+        const response: ToolArtifactResponse = ToolArtifactResponseSchema.parse({
+          sessionId: params.sessionId,
+          toolCallId: params.toolCallId,
+          content: artifact.content,
+          byteLength: artifact.byteLength,
+        });
+        c.header('Cache-Control', 'no-store');
+        return c.json(response);
+      }
+    }
   });
 
   app.get('/api/sessions/:id/export', (c: Context) => {

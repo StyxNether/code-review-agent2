@@ -88,7 +88,7 @@ export async function createServerApp(options: ServerOptions): Promise<ServerApp
         `请求处理失败 ${c.req.method} ${c.req.path}: ${mapped.envelope.error.code} ${mapped.envelope.error.message}`,
       );
     }
-    return c.json(mapped.envelope, mapped.status as 400 | 401 | 403 | 404 | 409 | 422 | 500 | 502);
+    return c.json(mapped.envelope, mapped.status as 400 | 401 | 403 | 404 | 409 | 413 | 422 | 500 | 502);
   });
 
   registerSystemRoutes(app, ctx);
