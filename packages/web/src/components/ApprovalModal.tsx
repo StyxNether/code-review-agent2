@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Approval, ApprovalScope } from '@cra2/protocol';
+import { focusInsideDialog, trapTabKey } from '../dialog-focus';
 import { toolLabel } from './ToolCard';
 
 export interface ApprovalDecisionInput {
@@ -14,6 +15,8 @@ export interface ApprovalModalProps {
   deciding: boolean;
   error?: string;
   fallbackCwd?: string;
+  /** Dismisses the dialog without deciding; the pending approval stays queued. */
+  onClose?: () => void;
   onDecision(input: ApprovalDecisionInput): void;
 }
 
@@ -35,49 +38,60 @@ export function ApprovalModal({
   deciding,
   error,
   fallbackCwd,
+  onClose,
   onDecision,
 }: ApprovalModalProps): ReactNode {
   const [reason, setReason] = useState('');
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  const titleId = useId();
   useEffect(() => {
     setReason('');
   }, [approval.id]);
   useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
-    const focusables = (): HTMLElement[] =>
-      Array.from(
-        dialog?.querySelectorAll<HTMLElement>('button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), a[href]') ??
-          [],
-      );
-    focusables()[0]?.focus();
+    dialog?.focus();
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        if (onCloseRef.current === undefined) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
       if (event.key !== 'Tab') {
         return;
       }
-      const items = focusables();
-      if (items.length === 0) {
-        return;
-      }
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (first === undefined || last === undefined) {
-        return;
-      }
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
+      const currentDialog = dialogRef.current;
+      if (currentDialog !== null) {
+        trapTabKey(event, currentDialog);
       }
     };
-    dialog?.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
-      dialog?.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
       previous?.focus?.();
     };
   }, [approval.id]);
+  // If a state transition disables the focused control, pull focus back inside
+  // the dialog instead of leaving it on document.body.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog === null) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active instanceof Node && dialog.contains(active)) {
+      return;
+    }
+    focusInsideDialog(dialog);
+  }, [deciding]);
   const cwd = commandCwd(approval.args) ?? fallbackCwd;
   const riskLabel = RISK_LABELS[approval.risk.level] ?? approval.risk.level;
   return (
@@ -86,14 +100,30 @@ export function ApprovalModal({
         className="modal approval-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="需要审批"
+        aria-labelledby={titleId}
+        data-testid="approval-dialog"
         ref={dialogRef}
+        tabIndex={-1}
       >
         <div className="modal-head">
-          <h2>
+          <h2 id={titleId}>
             需要审批：{toolLabel(approval.tool)}（{approval.tool}）
           </h2>
-          <span className={`badge risk-${approval.risk.level}`}>{riskLabel}</span>
+          <div className="modal-head-actions">
+            <span className={`badge risk-${approval.risk.level}`}>{riskLabel}</span>
+            {onClose !== undefined && (
+              <button
+                type="button"
+                className="modal-close"
+                data-testid="approval-dismiss"
+                aria-label="稍后处理审批"
+                title="稍后处理（Esc）"
+                onClick={onClose}
+              >
+                <span aria-hidden="true">×</span>
+              </button>
+            )}
+          </div>
         </div>
         {pendingCount > 1 && <div className="modal-queue">还有 {pendingCount - 1} 个待审批请求排队</div>}
         <div className="approval-section">
@@ -178,7 +208,11 @@ export function ApprovalModal({
           >
             拒绝
           </button>
-          {deciding && <span className="muted">处理中…</span>}
+          {deciding && (
+            <span className="muted" role="status">
+              处理中…
+            </span>
+          )}
         </div>
         <div className="modal-footnote">
           审批将持久化；刷新或重连页面后仍可处理。超时未处理将自动过期并拒绝（{Math.round(approval.timeoutMs / 1000)} 秒）。

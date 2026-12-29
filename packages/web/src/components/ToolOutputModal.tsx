@@ -1,4 +1,5 @@
-import { useEffect, useRef, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from 'react';
+import { focusInsideDialog, trapTabKey } from '../dialog-focus';
 import { TOOL_PREVIEW_MAX_CHARS, truncateArtifactPreview } from '../tool-artifact';
 
 export type ToolOutputModalState =
@@ -14,17 +15,6 @@ export interface ToolOutputModalProps {
   onClose(): void;
   onDownload?(): void;
   onRetry?(): void;
-}
-
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), a[href]';
-
-function focusInsideDialog(dialog: HTMLDivElement): void {
-  const target =
-    dialog.querySelector<HTMLElement>('[data-autofocus]') ??
-    dialog.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ??
-    dialog;
-  target.focus();
 }
 
 /**
@@ -47,6 +37,7 @@ export function ToolOutputModal({
 }: ToolOutputModalProps): ReactNode {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const titleId = useId();
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -94,31 +85,7 @@ export function ToolOutputModal({
       if (dialog === null) {
         return;
       }
-      const items = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-      if (items.length === 0) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (first === undefined || last === undefined) {
-        return;
-      }
-      const active = document.activeElement;
-      const inside = active instanceof Node && dialog.contains(active) && active !== dialog;
-      if (!inside) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-        return;
-      }
-      if (event.shiftKey && active === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
-      }
+      trapTabKey(event, dialog);
     };
     document.addEventListener('keydown', handleKeyDown, true);
     return () => {
@@ -144,13 +111,13 @@ export function ToolOutputModal({
         className="modal tool-output-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={`完整输出：${title}`}
+        aria-labelledby={titleId}
         data-testid="tool-output-dialog"
         ref={dialogRef}
         tabIndex={-1}
       >
         <div className="modal-head">
-          <h2>完整输出 · {title}</h2>
+          <h2 id={titleId}>完整输出 · {title}</h2>
           <div className="tool-output-actions">
             {state.status === 'ready' && onDownload !== undefined && (
               <button

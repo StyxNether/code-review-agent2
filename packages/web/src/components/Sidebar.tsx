@@ -107,7 +107,7 @@ export function Sidebar({
   }
 
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" aria-label="工作区与会话导航">
       <div className="brand">
         <div className="brand-mark">C</div>
         <div>
@@ -149,6 +149,7 @@ export function Sidebar({
         <button
           type="button"
           className={`nav-item ${view === 'chat' ? 'active' : ''}`}
+          aria-current={view === 'chat' ? 'page' : undefined}
           onClick={() => onNavigate('chat')}
         >
           <NavIcon name="chat" />
@@ -157,6 +158,7 @@ export function Sidebar({
         <button
           type="button"
           className={`nav-item ${view === 'review' ? 'active' : ''}`}
+          aria-current={view === 'review' ? 'page' : undefined}
           onClick={() => onNavigate('review')}
         >
           <NavIcon name="review" />
@@ -165,6 +167,7 @@ export function Sidebar({
         <button
           type="button"
           className={`nav-item ${view === 'files' ? 'active' : ''}`}
+          aria-current={view === 'files' ? 'page' : undefined}
           onClick={() => onNavigate('files')}
         >
           <NavIcon name="files" />
@@ -173,6 +176,7 @@ export function Sidebar({
         <button
           type="button"
           className={`nav-item ${view === 'memory' ? 'active' : ''}`}
+          aria-current={view === 'memory' ? 'page' : undefined}
           onClick={() => onNavigate('memory')}
         >
           <NavIcon name="memory" />
@@ -181,6 +185,7 @@ export function Sidebar({
         <button
           type="button"
           className={`nav-item ${view === 'usage' ? 'active' : ''}`}
+          aria-current={view === 'usage' ? 'page' : undefined}
           onClick={() => onNavigate('usage')}
         >
           <NavIcon name="usage" />
@@ -257,6 +262,7 @@ export function Sidebar({
         <button
           type="button"
           className={`nav-item ${view === 'settings' ? 'active' : ''}`}
+          aria-current={view === 'settings' ? 'page' : undefined}
           onClick={() => onNavigate('settings')}
         >
           <NavIcon name="settings" />
@@ -265,6 +271,7 @@ export function Sidebar({
         <button
           type="button"
           className={`nav-item ${view === 'help' ? 'active' : ''}`}
+          aria-current={view === 'help' ? 'page' : undefined}
           onClick={() => onNavigate('help')}
         >
           <NavIcon name="help" />

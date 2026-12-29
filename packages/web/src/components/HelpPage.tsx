@@ -32,6 +32,8 @@ export function HelpPage(): ReactNode {
           <li>切换模型：会话顶部的「模型」选择器（保留历史、记录 session.model_changed、重估预算）</li>
           <li>切换权限：会话顶部的「权限」选择器（记录 permission.mode_changed）</li>
           <li>撤销上一轮：右侧「变更与回滚」→ 撤销上一轮（可同时按快照恢复文件）</li>
+          <li>右侧面板：顶部「收起右侧面板 / 展开右侧面板」按钮切换（偏好本地保存；窄屏下为可切换抽屉）</li>
+          <li>审批弹窗：<kbd>Esc</kbd> 或「稍后处理审批」暂时关闭（不改变待审批状态），顶部「处理待审批」重新打开；<kbd>Tab</kbd> 在弹窗内循环焦点</li>
           <li>导出会话：顶部「导出 MD / JSON」</li>
           <li>刷新页面或网络断开后，SSE 会按 Last-Event-ID / after 重放持久事件，审批也不会丢失</li>
         </ul>

@@ -17,6 +17,16 @@ import type {
 } from '@cra2/protocol';
 import { ApiClientError, api } from '../api';
 import {
+  RIGHT_PANEL_ELEMENT_ID,
+  RIGHT_PANEL_NARROW_QUERY,
+  browserStorage,
+  isNarrowLayout,
+  readRightPanelCollapsed,
+  readRightPanelPreference,
+  rightPanelToggleLabel,
+  writeRightPanelCollapsed,
+} from '../right-panel';
+import {
   applyDurableEvent,
   applyEphemeralEvent,
   createChatState,
@@ -115,12 +125,41 @@ export function ChatView({
   const [approvalError, setApprovalError] = useState<string | undefined>(undefined);
   const [confirmUndo, setConfirmUndo] = useState(false);
   const [restoreFiles, setRestoreFiles] = useState(true);
-  const [showPanel, setShowPanel] = useState(true);
+  const [panelCollapsed, setPanelCollapsed] = useState<boolean>(() =>
+    readRightPanelCollapsed(browserStorage(), isNarrowLayout()),
+  );
+  const [dismissedApprovalId, setDismissedApprovalId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
   const [connected, setConnected] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const approvalReopenRef = useRef<HTMLButtonElement | null>(null);
   const refreshRevisionRef = useRef(0);
   const approvalsRevisionRef = useRef(0);
+
+  // When there is no explicit preference yet, follow breakpoint changes so a
+  // narrow window starts compact instead of squeezing the main column.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const media = window.matchMedia(RIGHT_PANEL_NARROW_QUERY);
+    const handleChange = (event: MediaQueryListEvent): void => {
+      if (readRightPanelPreference(browserStorage()) !== null) {
+        return;
+      }
+      setPanelCollapsed(event.matches);
+    };
+    media.addEventListener('change', handleChange);
+    return () => {
+      media.removeEventListener('change', handleChange);
+    };
+  }, []);
+
+  function toggleRightPanel(): void {
+    const next = !panelCollapsed;
+    setPanelCollapsed(next);
+    writeRightPanelCollapsed(browserStorage(), next);
+  }
 
   const refreshApprovals = useCallback(async () => {
     try {
@@ -235,6 +274,24 @@ export function ChatView({
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ block: 'end' });
   }, [chat.messages.length, chat.streaming]);
+
+  useEffect(() => {
+    if (dismissedApprovalId === null) {
+      return;
+    }
+    // Focus lands on the control that reopens the dismissed approval instead of
+    // being lost after the dialog's own focus-restore targets a disabled button.
+    approvalReopenRef.current?.focus();
+  }, [dismissedApprovalId]);
+
+  useEffect(() => {
+    if (
+      dismissedApprovalId !== null &&
+      !pendingApprovals.some((approval) => approval.id === dismissedApprovalId)
+    ) {
+      setDismissedApprovalId(null);
+    }
+  }, [pendingApprovals, dismissedApprovalId]);
 
   async function handleSend(event?: FormEvent): Promise<void> {
     event?.preventDefault();
@@ -392,6 +449,7 @@ export function ChatView({
     try {
       await api.decideApproval(approval.id, input);
       setActionNotice(input.allow ? '已允许该操作' : '已拒绝该操作');
+      setDismissedApprovalId(null);
       await refreshApprovals();
     } catch (err) {
       setApprovalError(errorText(err));
@@ -420,9 +478,18 @@ export function ChatView({
       : (target: FileLinkTarget) => {
           onOpenFile(workspaceId, target);
         };
+  const activeApproval = pendingApprovals[0];
+  const approvalDismissed =
+    activeApproval !== undefined && dismissedApprovalId === activeApproval.id;
 
   if (loading) {
-    return <div className="chat-view"><div className="loading">正在加载会话…</div></div>;
+    return (
+      <div className="chat-view">
+        <div className="loading" role="status">
+          正在加载会话…
+        </div>
+      </div>
+    );
   }
   if (detail === null) {
     return (
@@ -457,7 +524,12 @@ export function ChatView({
               }
             }}
           />
-          <span className={`connection-dot ${connected ? 'online' : 'offline'}`} title={connected ? '事件流已连接' : '事件流未连接'} />
+          <span
+            className={`connection-dot ${connected ? 'online' : 'offline'}`}
+            role="img"
+            aria-label={connected ? '事件流已连接' : '事件流未连接'}
+            title={connected ? '事件流已连接' : '事件流未连接'}
+          />
         </div>
         <div className="chat-controls">
           <label className="control">
@@ -501,6 +573,17 @@ export function ChatView({
             </select>
           </label>
           <div className="header-actions">
+            {activeApproval !== undefined && approvalDismissed && (
+              <button
+                ref={approvalReopenRef}
+                type="button"
+                className="btn primary"
+                data-testid="approval-reopen"
+                onClick={() => setDismissedApprovalId(null)}
+              >
+                处理待审批（{pendingApprovals.length}）
+              </button>
+            )}
             {chat.running && (
               <button type="button" className="btn danger" onClick={() => void handleCancel()}>
                 取消运行
@@ -523,8 +606,17 @@ export function ChatView({
             <button type="button" className="btn" onClick={() => void archiveSession()}>
               归档
             </button>
-            <button type="button" className="btn" onClick={() => setShowPanel((value) => !value)}>
-              {showPanel ? '隐藏面板' : '显示面板'}
+            <button
+              type="button"
+              className="btn"
+              data-testid="right-panel-toggle"
+              aria-expanded={!panelCollapsed}
+              aria-controls={RIGHT_PANEL_ELEMENT_ID}
+              aria-label={rightPanelToggleLabel(panelCollapsed)}
+              title={rightPanelToggleLabel(panelCollapsed)}
+              onClick={toggleRightPanel}
+            >
+              {rightPanelToggleLabel(panelCollapsed)}
             </button>
           </div>
         </div>
@@ -584,7 +676,14 @@ export function ChatView({
               ),
             )}
             {streamingEntries.map(([messageId, entry]) => (
-              <div className="msg assistant streaming" key={messageId} data-testid="message-streaming">
+              <div
+                className="msg assistant streaming"
+                key={messageId}
+                data-testid="message-streaming"
+                role="status"
+                aria-live="polite"
+                aria-atomic="false"
+              >
                 <div className="msg-role">助手</div>
                 <div className="bubble assistant">
                   {entry.reasoning !== '' && (
@@ -603,7 +702,7 @@ export function ChatView({
               </div>
             ))}
             {chat.running && streamingEntries.length === 0 && (
-              <div className="msg assistant">
+              <div className="msg assistant" role="status" aria-live="polite">
                 <div className="msg-role">助手</div>
                 <div className="bubble assistant thinking">正在处理…（等待模型或工具完成）</div>
               </div>
@@ -638,8 +737,13 @@ export function ChatView({
           </form>
         </section>
 
-        {showPanel && (
-          <aside className="right-panel" data-testid="right-panel">
+        <aside
+          id={RIGHT_PANEL_ELEMENT_ID}
+          className="right-panel"
+          data-testid="right-panel"
+          aria-label="会话信息面板"
+          hidden={panelCollapsed}
+        >
             <section className="panel-section">
               <h3>状态</h3>
               <div className="kv-grid">
@@ -817,18 +921,18 @@ export function ChatView({
                 </ul>
               )}
             </section>
-          </aside>
-        )}
+        </aside>
       </div>
 
-      {pendingApprovals[0] !== undefined && (
+      {activeApproval !== undefined && !approvalDismissed && (
         <ApprovalModal
-          key={pendingApprovals[0].id}
-          approval={pendingApprovals[0]}
+          key={activeApproval.id}
+          approval={activeApproval}
           pendingCount={pendingApprovals.length}
           deciding={deciding}
           {...(approvalError !== undefined ? { error: approvalError } : {})}
           fallbackCwd={detail.workspace?.pathReal ?? detail.workspace?.path}
+          onClose={() => setDismissedApprovalId(activeApproval.id)}
           onDecision={(decision) => void handleDecision(decision)}
         />
       )}

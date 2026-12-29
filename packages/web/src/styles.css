@@ -83,6 +83,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html,
 body,
 #root {
@@ -113,9 +117,11 @@ a:focus-visible,
 select:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
-summary:focus-visible {
+summary:focus-visible,
+[tabindex]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+  box-shadow: var(--ring);
 }
 
 ::-webkit-scrollbar {
@@ -1085,6 +1091,7 @@ textarea.input {
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 
 .control {
@@ -1093,6 +1100,8 @@ textarea.input {
   gap: 6px;
   font-size: 12px;
   color: var(--muted);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .control select {
@@ -1101,19 +1110,22 @@ textarea.input {
   border-radius: 6px;
   padding: 4px 6px;
   color: var(--text);
-  max-width: 260px;
+  max-width: min(260px, 100%);
 }
 
 .header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-left: auto;
 }
 
 .chat-body {
+  position: relative;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   display: flex;
 }
 
@@ -1591,6 +1603,7 @@ pre {
 
 .composer-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -1600,6 +1613,7 @@ pre {
 /* Right panel */
 .right-panel {
   width: 356px;
+  min-width: 0;
   flex-shrink: 0;
   border-left: 1px solid var(--border);
   background: var(--panel);
@@ -1804,6 +1818,29 @@ pre {
 .modal-head h2 {
   margin: 0;
   font-size: 17px;
+}
+
+.modal-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.modal-close {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--muted);
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.modal-close:hover {
+  background: var(--panel-2);
+  color: var(--text);
 }
 
 .modal-queue {
@@ -2192,8 +2229,16 @@ kbd {
 }
 
 @media (max-width: 1100px) {
+  /* Overlay drawer: opening the panel never squeezes the chat column. */
   .right-panel {
-    width: 300px;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(340px, 100%);
+    max-width: 100%;
+    z-index: 30;
+    box-shadow: var(--shadow-lg);
   }
   .sidebar {
     width: 240px;
@@ -2211,7 +2256,7 @@ kbd {
     padding: 12px 10px;
   }
   .right-panel {
-    width: 260px;
+    width: min(320px, 100%);
     padding: 10px;
   }
   .chat-controls {
@@ -2220,6 +2265,67 @@ kbd {
   .header-actions {
     margin-left: 0;
   }
+}
+
+@media (max-width: 720px) {
+  /* A fixed-width sidebar would leave no usable width for the main column. */
+  .app-shell {
+    flex-direction: column;
+  }
+  .sidebar {
+    display: block;
+    width: 100%;
+    flex: 0 0 auto;
+    max-height: 34vh;
+    overflow-y: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 10px 12px;
+  }
+  .sidebar > * + * {
+    margin-top: 8px;
+  }
+  .sidebar-footer {
+    margin-top: 8px;
+  }
+  .session-list {
+    max-height: 160px;
+  }
+  .main-area {
+    width: 100%;
+    min-height: 0;
+  }
+  .main-area > .chat-view {
+    height: auto;
+    flex: 1;
+    min-height: 0;
+  }
+  .chat-header {
+    padding: 10px 12px 8px;
+  }
+  .messages {
+    padding: 14px 12px;
+  }
+  .composer {
+    padding: 10px 12px 12px;
+  }
+  .page {
+    padding: 16px 12px 32px;
+  }
+  .page-head {
+    flex-wrap: wrap;
+  }
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Keep an explicit keyboard outline on inputs whose :focus rule clears it. */
+.input:focus-visible,
+.select:focus-visible,
+.composer-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Preset library, model editor and page hero */
