@@ -306,7 +306,8 @@ export const ConfigWriteRequestSchema = z
   .refine((request) => request.settings !== undefined || request.models !== undefined, {
     message: 'at least one of settings or models is required',
   });
-export type ConfigWriteRequest = z.infer<typeof ConfigWriteRequestSchema>;
+/** Input type allows sparse `settings` patches (omitted fields keep existing/default semantics). */
+export type ConfigWriteRequest = z.input<typeof ConfigWriteRequestSchema>;
 
 /** Provider preset DTO for onboarding/settings UI (values are editable hints). */
 export const ProviderPresetModelSchema = z.strictObject({

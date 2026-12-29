@@ -9,6 +9,7 @@ import {
   loadModels,
   loadSettings,
   maskApiKey,
+  resolveCommandTimeoutMs,
   type ConfigServiceOptions,
   type ResolvedModel,
 } from '../src/index.js';
@@ -840,6 +841,44 @@ describe('config snapshot and writeConfig', () => {
     const snapshot = service.writeConfig({ settings: { permissionMode: 'full' } });
     expect(snapshot.settings.permissionMode).toBe('full');
     expect(snapshot.settings.command.timeoutMs).toBe(5000);
+  });
+
+  it('keeps CRA2_EXEC_TIMEOUT effective after saving an unrelated setting via sparse write', () => {
+    const service = createService({ env: { CRA2_EXEC_TIMEOUT: '30' } });
+    expect(existsSync(service.paths.settingsPath)).toBe(false);
+    const snapshot = service.getSnapshot();
+    expect(snapshot.settings.command.timeoutMs).toBe(120_000);
+    expect(service.getExecTimeoutSeconds()).toBe(30);
+    expect(service.getExplicitCommandTimeoutMs()).toBeUndefined();
+
+    // Sparse write as produced by the Web settings diff: only changed fields.
+    service.writeConfig({ settings: { permissionMode: 'auto' } });
+    const raw = JSON.parse(readFileSync(service.paths.settingsPath, 'utf8')) as Record<string, unknown>;
+    expect(raw).toEqual({ permissionMode: 'auto' });
+    expect('command' in raw).toBe(false);
+    expect(service.getExplicitCommandTimeoutMs()).toBeUndefined();
+    expect(service.getExecTimeoutSeconds()).toBe(30);
+    expect(
+      resolveCommandTimeoutMs({
+        execTimeoutSeconds: service.getExecTimeoutSeconds(),
+      }),
+    ).toBe(30_000);
+
+    // Explicit command.timeoutMs persists and takes precedence over the env var.
+    service.writeConfig({ settings: { command: { timeoutMs: 45_000 } } });
+    const updated = JSON.parse(readFileSync(service.paths.settingsPath, 'utf8')) as {
+      permissionMode?: string;
+      command?: { timeoutMs?: number };
+    };
+    expect(updated.permissionMode).toBe('auto');
+    expect(updated.command).toEqual({ timeoutMs: 45_000 });
+    expect(service.getExplicitCommandTimeoutMs()).toBe(45_000);
+    expect(
+      resolveCommandTimeoutMs({
+        settingsTimeoutMs: service.getExplicitCommandTimeoutMs(),
+        execTimeoutSeconds: service.getExecTimeoutSeconds(),
+      }),
+    ).toBe(45_000);
   });
 
   it('exposes parsed ResolvedModel shape without exposing key in snapshot', () => {

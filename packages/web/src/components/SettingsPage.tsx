@@ -8,6 +8,7 @@ import type {
   Settings,
 } from '@cra2/protocol';
 import { ApiClientError, api } from '../api';
+import { diffSettings, isSettingsPatchEmpty } from '../settings-patch';
 
 interface ProviderDraft {
   name: string;
@@ -41,6 +42,7 @@ export interface SettingsPageProps {
 export function SettingsPage({ onSaved }: SettingsPageProps): ReactNode {
   const [snapshot, setSnapshot] = useState<ConfigSnapshot | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [initialSettings, setInitialSettings] = useState<Settings | null>(null);
   const [providers, setProviders] = useState<ProviderDraft[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [busy, setBusy] = useState(false);
@@ -53,6 +55,7 @@ export function SettingsPage({ onSaved }: SettingsPageProps): ReactNode {
   function sync(next: ConfigSnapshot): void {
     setSnapshot(next);
     setSettings(next.settings);
+    setInitialSettings(next.settings);
     setDefaultModel(next.models?.default ?? '');
     setProviders(draftFromSnapshot(next));
   }
@@ -160,11 +163,16 @@ export function SettingsPage({ onSaved }: SettingsPageProps): ReactNode {
     if (settings === null) {
       return;
     }
-    setBusy(true);
     setError(null);
     setNotice(null);
+    const patch = diffSettings(initialSettings ?? settings, settings);
+    if (isSettingsPatchEmpty(patch)) {
+      setNotice('设置未变化');
+      return;
+    }
+    setBusy(true);
     try {
-      const request: ConfigWriteRequest = { settings };
+      const request: ConfigWriteRequest = { settings: patch };
       const result = await api.putConfig(request);
       sync(result);
       onSaved(result);
