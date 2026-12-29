@@ -111,6 +111,54 @@ describe('shell detection', () => {
     expect(onlyCmd.args('echo hi')).toEqual(['/d', '/s', '/c', 'echo hi']);
   });
 
+  it('derives Git Bash from git.exe in PATH and skips WSL/Store bash aliases', () => {
+    const gitExe = 'D:\\Git\\cmd\\git.exe';
+    const gitBash = 'D:\\Git\\bin\\bash.exe';
+    const wslBash = 'C:\\Windows\\System32\\bash.exe';
+    const storeBash = 'C:\\Users\\test\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe';
+    const powershell = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    const cmd = 'C:\\Windows\\System32\\cmd.exe';
+    const env = { PATH: 'C:\\Windows\\System32;D:\\Git\\cmd' };
+    const existing = new Set([gitExe, gitBash, wslBash, storeBash, powershell, cmd]);
+    const detected = detectShell({ platform: 'win32', env, exists: (p) => existing.has(p) });
+    expect(detected.kind).toBe('bash');
+    expect(detected.path).toBe(gitBash);
+    expect(detected.label).toBe('Git Bash');
+
+    const mingwGit = 'D:\\Git\\mingw64\\bin\\git.exe';
+    const usrBash = 'D:\\Git\\usr\\bin\\bash.exe';
+    const derived = detectShell({
+      platform: 'win32',
+      env: { PATH: 'C:\\Windows\\System32;D:\\Git\\mingw64\\bin' },
+      exists: (p) => new Set([mingwGit, usrBash, wslBash, powershell, cmd]).has(p),
+    });
+    expect(derived.kind).toBe('bash');
+    expect(derived.path).toBe(usrBash);
+  });
+
+  it('skips WSL/Store bash aliases and falls through when no Git Bash exists', () => {
+    const wslBash = 'C:\\Windows\\System32\\bash.exe';
+    const storeBash = 'C:\\Users\\test\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe';
+    const powershell = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    const cmd = 'C:\\Windows\\System32\\cmd.exe';
+    const detected = detectShell({
+      platform: 'win32',
+      env: { PATH: 'C:\\Windows\\System32;C:\\Users\\test\\AppData\\Local\\Microsoft\\WindowsApps' },
+      exists: (p) => new Set([wslBash, storeBash, powershell, cmd]).has(p),
+    });
+    expect(detected.kind).toBe('powershell');
+    expect(detected.path).toBe(powershell);
+
+    const msysBash = 'D:\\msys64\\usr\\bin\\bash.exe';
+    const nonWsl = detectShell({
+      platform: 'win32',
+      env: { PATH: 'D:\\msys64\\usr\\bin' },
+      exists: (p) => p === msysBash,
+    });
+    expect(nonWsl.kind).toBe('bash');
+    expect(nonWsl.path).toBe(msysBash);
+  });
+
   it('uses $SHELL, bash, then sh on POSIX', () => {
     const zsh = detectShell({
       platform: 'linux',
