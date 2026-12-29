@@ -191,7 +191,7 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
 
 ### 5.2 模型客户端
 
-- `@langchain/openai` 的 `ChatOpenAI` 兼容层，封装为 `createModel(resolved)`：`temperature` 仅对非推理模型默认 `0.2`（推理/思考模型按供应商能力省略或覆盖，并允许模型级 `temperature?`，见 §5.4；以锁定版 `ChatOpenAI` 行为为准，用假 HTTP 测试验证）；`timeout=60s`、`max_retries=3`（SDK 建连期重试）、`stream_usage=true`；`thinking` 挡位映射沿用下表（§5.4 与旧项目 `thinking.py` 的语义兼容）：`off/disabled` → `extra_body.thinking.type=disabled`；`none` → `reasoning_effort="none"`；`on`；`minimal/low/medium/high`；`max` → effort high + thinking enabled；`enabled`/`enable-off` → `enable_thinking`；`budget:<n>` → `thinking_budget`；未知档位按 `extra_body{name: true}`）。
+- `@langchain/openai` 的 `ChatOpenAI` 兼容层，封装为 `createModel(resolved)`：`temperature` 仅对非推理模型默认 `0.2`（推理/思考模型按供应商能力省略或覆盖，并允许模型级 `temperature?`，见 §5.4；以锁定版 `ChatOpenAI` 行为为准，用假 HTTP 测试验证）；`timeout=60s`、`max_retries=3`（SDK 建连期重试）、`stream_usage=true`；`thinking` 挡位映射沿用下表（§5.4 与旧项目 `thinking.py` 的语义兼容；经 LangChain 的 `modelKwargs` 作为请求体顶层字段发送——JS OpenAI SDK 没有 Python SDK `extra_body` 的合并语义，线上请求体直接携带 `thinking`/`reasoning_effort`/`enable_thinking`/`thinking_budget` 等顶层字段）：`off/disabled` → `thinking.type="disabled"`；`none` → `reasoning_effort="none"`；`on` → `thinking.type="enabled"`；`minimal/low/medium/high` → `reasoning_effort=<level>`；`max` → effort high + thinking enabled；`enabled`/`enable-off` → `enable_thinking`；`budget:<n>` → `thinking_budget`；未知档位按 `{name: true}` 顶层字段发送）。
 - 供应商预设沿用原 8 家（DeepSeek、Kimi、OpenAI、阿里云百炼、Z.ai Coding、Z.ai API、BigModel Coding、BigModel API）+ 自定义；具体 base_url、预填模型与各供应商可关闭思考通道的说明见 §5.4；预设可改，`config test` 兜底。
 - 错误翻译：401/403 快速失败并给出 key 排查指引；429/5xx/网络超时按 SDK 重试；流式中途断开不重试；异常统一转 `LLMError`（`code/message/retryable`），不向 UI 泄露密钥；错误文本中的 `sk-` 等 token 掩码。
 
@@ -216,7 +216,7 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
 
 | 预设 | 默认 base_url | 预填模型（示例，可改） | 思考挡位与关闭通道说明 |
 |------|---------------|------------------------|--------------------------|
-| DeepSeek | `https://api.deepseek.com` | `deepseek-flash`、`deepseek-v4-pro` | 支持关闭：`off/disabled` → `extra_body.thinking.type="disabled"` |
+| DeepSeek | `https://api.deepseek.com` | `deepseek-flash`、`deepseek-v4-pro` | 支持关闭：`off/disabled` → 请求体顶层 `thinking.type="disabled"`（经 `modelKwargs` 发送） |
 | Kimi | `https://api.moonshot.cn/v1` | `kimi-k2.6`、`kimi-k3` | `k2.6` 支持关闭（`off` 映射到供应商思考关闭参数，实现前复核）；`k3` 无关闭通道（always-on，UI 标注不可关） |
 | OpenAI | `https://api.openai.com/v1` | `gpt-5` 及 o 系列（按官方清单） | 支持 `none` 的推理模型：`reasoning_effort="none"`；不支持或非推理模型不传该参数（按模型能力标注） |
 | 阿里云百炼 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen3-max` 等 qwen 系列 | 支持关闭：`enable_thinking=false`（对应 `off`/`enable-off`） |
@@ -227,7 +227,7 @@ Hono server (127.0.0.1, random port) —— 仅 HTTP/SSE/静态/认证/请求编
 | 自定义 | 用户填写 | 用户填写 | 默认走 §5.2 通用映射；模型对象可声明 `thinking` 挡位与可选 `temperature` |
 
 - **Temperature 规则**：默认 `0.2` 仅用于非推理模型；推理/思考模型按供应商能力省略或覆盖该参数，并支持模型对象上的 `temperature?`（显式设置优先）。不得对不支持 `temperature` 的推理模型强塞该字段。
-- **验证要求**：用假 HTTP/`ScriptedChatModel` 检查发送的请求体（`temperature`、`reasoning_effort`、`extra_body.thinking`、`enable_thinking` 等）与响应 usage 解析；不真实联网。
+- **验证要求**：用假 HTTP/`ScriptedChatModel` 检查发送的请求体（`temperature`、顶层 `thinking`/`reasoning_effort`/`enable_thinking` 等）与响应 usage 解析；不真实联网。
 
 ## 6. 工具系统
 
@@ -798,7 +798,6 @@ interface EphemeralEvent<T = unknown> {
 | M5 | 服务端与 Web：Hono 薄层（HTTP/SSE/静态/认证/请求编排，调用 core 服务）、REST 契约（错误 envelope、幂等/409、PATCH 模型切换、导出、config PUT key 语义、memory/reviews 端点）、SSE durable 重放 + ephemeral；React 全部页面（首次引导、会话/模型切换、审批/文件/diff/审查/记忆/设置/用量/帮助） | 契约测试（含 SSE 重放/认证/审批/幂等）+ Playwright 关键路径；无 XSS/CSP 配置检查 |
 | M6 | CLI、引导/卸载、评测与收尾：`cra2` 各子命令（review 选项与静态默认、config test/import/set、sessions、eval）、`cra2 uninstall`（§14.1）、无配置引导、旧配置导入演示、文档回填、打包演练、干净安装验证（含原生依赖构建许可 `allowBuilds`/旧键 `onlyBuiltDependencies`）、原版功能对照核对 | CLI 与 uninstall 测试；eval 报告；README/Design 与实现一致；全量回归 |
 
-（M1–M6 的详细起始提示词存放在本地 `docs/PROGRESS.md`。）
 
 ## 19. 扩展与复用契约（供 H2）
 
@@ -817,6 +816,7 @@ interface CoreOptions {
   env?: Record<string, string | undefined>;   // 显式注入的环境（core 不读 process.env 全局）
   clock?: () => Date;
   fetch?: typeof fetch;                       // 测试/代理注入（LLM HTTP）
+  envWriter?: EnvVarWriterPort;               // 可选：OS 级环境变量持久化端口（server/CLI 注入）
 }
 
 interface CoreRuntime {
@@ -838,61 +838,74 @@ interface CoreRuntime {
   close(): Promise<void>;
 }
 
+/** 根入口同时导出该别名：`import type { CoreRuntimePort } from '@cra2/core'`。 */
+type CoreRuntimePort = CoreRuntime;
+
 function createCore(options: CoreOptions): Promise<CoreRuntime>;
 
 interface TaskRuntimeOptions {
   llm: ChatModelPort;
   tools?: readonly ToolDef[];                 // 默认工具集，可被 runTask.tools 覆盖
   permission: PermissionEngine;
-  storage?: Storage | { readonly current?: Storage }; // H1 存储或暴露 .current 的工厂；H2 可不传
+  storage?: Storage | { readonly current?: Storage }; // H1 存储或暴露 .current 的工厂
   memory?: MemoryPort;                        // 通用记忆端口；H2 角色记忆由 H2 自主实现
   eventSink?: (event: CoreEvent) => void;
-  context?: ContextBuilder;
-  // 其余可选字段（workspace/dataDir/projectId/env/timeoutSources/snapshots/
-  // patchJournals/tracker/approvalHandler/headless/maxRounds）以 core 实际导出为准；
-  // createCore 创建的 runtime 已绑定 storage/context/tools/env/dataDir 默认值。
+  context?: ContextBuilder;                   // 纯函数 context（generic 路径用 buildRequest/fingerprint）
+  // H1/runtime extras（H2 可省略）：
+  workspace?: Workspace;
+  dataDir?: string;
+  projectId?: string;
+  env?: EnvInput;
+  timeoutSources?: { settingsTimeoutMs?: number; execTimeoutSeconds?: number };
+  snapshots?: SnapshotStore;
+  patchJournals?: PatchJournalStore;
+  tracker?: ReadTracker;
+  approvalHandler?: ApprovalHandler;
+  headless?: boolean;
+  maxRounds?: number;
 }
 
-interface TaskRuntime {
-  runTask(input: {
-    systemPrompt: string;
-    tools: ToolDefinition[];
-    history: Message[];                       // 调用方提供的节点历史（H2 自有）
-    task: string | Message[];                 // 本轮任务/用户输入
-    approvals: ApprovalHandler;               // 审批回调（自动拒绝/交互询问/按规则放行）
-    budget: { maxRounds: number; maxContextTokens?: number; maxTotalTokens?: number; timeoutMs?: number };
-    signal: AbortSignal;
-    eventSink: (event: CoreEvent) => void;
-  }): Promise<TaskResult>;
+interface TaskRunInput {
+  systemPrompt: string;
+  tools?: ToolDef[];                          // 可覆盖 TaskRuntimeOptions.tools
+  history: Message[];                         // 调用方提供的节点历史（H2 自有）
+  task: string | Message[];                   // 本轮任务/用户输入
+  approvals: ApprovalHandler;                 // 审批回调（自动拒绝/交互询问/按规则放行）
+  budget: { maxRounds: number; maxContextTokens?: number; maxTotalTokens?: number; timeoutMs?: number };
+  signal: AbortSignal;
+  eventSink: (event: CoreEvent) => void;
+  hooks?: TaskRuntimeHooks;                   // 可选宿主钩子（H1 SessionAgent 使用；generic 省略）
+  sessionId?: string;
+  runId?: string;
+  turnId?: string;
+  permissionMode?: PermissionMode;
+  headless?: boolean;
+}
+
+interface TaskToolEvent {
+  toolCallId: string;
+  tool: string;
+  args: unknown;
+  ok: boolean;
+  durationMs: number;
+  contentPreview?: string;
 }
 
 interface TaskResult {
   text: string;
   messages: Message[];                        // 自有 DTO，不暴露 LangChain 消息
   usage: UsageSummary;
-  toolEvents: ToolEvent[];
+  toolEvents: TaskToolEvent[];
   finishReason: 'stop' | 'max_rounds' | 'cancelled' | 'error';
   error?: { code: string; message: string; retryable?: boolean };
 }
 
-// 纯函数上下文帮助器：不读写全局状态，接受调用方提供的历史/状态/记忆
-interface ContextBuilder {
-  buildRequest(input: {
-    systemPrompt: string;
-    tools: ToolDefinition[];
-    history: Message[];
-    status?: string;
-    memories?: MemoryInjection[];
-    environment?: string;
-    epoch?: number;
-  }): RequestBundle;                          // 有序消息 + 工具定义 + 双指纹
-  compact(input: { history: Message[]; summary: string; retainedFromSeq: number; epoch: number }): CompactResult;
-  fingerprint(input: { systemPrompt: string; tools: ToolDefinition[]; history: Message[]; epoch: number }): {
-    staticPrefixFingerprint: string;
-    requestPrefixFingerprint: string;
-  };
+interface TaskRuntime {
+  runTask(input: TaskRunInput): Promise<TaskResult>;  // 方法是 runTask（不是顶层函数导出）
 }
 ```
+
+> 返回的自有消息 DTO 为 `RuntimeMessage`（`type Message = RuntimeMessage`），事件为 `CoreEvent`（durable `CoreDurableEvent` / ephemeral `CoreEphemeralEvent`）；`TaskRuntimeHooks` 为可选宿主钩子，generic 调用方省略。`storage`/`context` 在 generic 路径的消费方式见本节下方最小接线示例与实现说明。
 
 - **H1 与 H2 边界**：H1 的 `SessionAgent` 包装 `TaskRuntime` 实现会话行为（会话历史存储、审批资源、undo、事件持久化、模型切换、上下文压缩落库）；H2 直接调用 `createTaskRuntime`/`runTask`，**自己拥有节点上下文（history/status/memory）与角色记忆**，不得依赖 H1 `MemoryStore` 承载角色记忆（H1 MemoryStore 仅项目/用户通用记忆）。
 - H2 若使用 `CoreRuntime.storage`，得到的是 H1 schema；H2 应使用自己的 `appHome`/DB 或注入自己的 `SqliteStorageFactory` 适配器，不直接写 H1 业务表。

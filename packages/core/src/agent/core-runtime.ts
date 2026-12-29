@@ -88,6 +88,9 @@ export interface CoreRuntime {
   close(): Promise<void>;
 }
 
+/** Public contract alias consumed by H2 (`import type { CoreRuntimePort } from '@cra2/core'`). */
+export type CoreRuntimePort = CoreRuntime;
+
 /**
  * Creates the reusable core runtime facade (Design §19.1): config, LLM,
  * tools, permissions, memory, storage, pure context helper and the generic
