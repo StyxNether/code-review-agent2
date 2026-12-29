@@ -30,6 +30,7 @@ import { ApprovalModal, type ApprovalDecisionInput } from './ApprovalModal';
 import { EventStream } from './EventStream';
 import { Markdown } from './Markdown';
 import { ToolCard, toolLabel } from './ToolCard';
+import { sanitizeToolOutputText } from '../tool-artifact';
 
 function errorText(error: unknown): string {
   if (error instanceof ApiClientError) {
@@ -572,6 +573,7 @@ export function ChatView({
                     {message.toolCalls?.map((call) => (
                       <ToolCard
                         key={call.id}
+                        sessionId={sessionId}
                         call={call}
                         event={chat.tools[call.id]}
                         resultContent={toolResultContent(chat.messages, call.id)}
@@ -712,7 +714,11 @@ export function ChatView({
                         {toolEvent.durationMs !== undefined && (
                           <div className="muted">耗时 {Math.round(toolEvent.durationMs)} ms</div>
                         )}
-                        {toolEvent.error !== undefined && <div className="tool-error">{toolEvent.error}</div>}
+                        {toolEvent.error !== undefined && (
+                          <div className="tool-error">
+                            {sanitizeToolOutputText(toolEvent.error, toolEvent.tool)}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

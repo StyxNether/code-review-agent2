@@ -1518,6 +1518,52 @@ pre {
   margin-top: 3px;
 }
 
+.tool-artifact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.modal.tool-output-modal {
+  width: min(900px, 100%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tool-output-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tool-output-loading {
+  padding: 12px 0;
+}
+
+.tool-output-error-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tool-output-full {
+  margin: 8px 0 0;
+  padding: 10px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  max-height: 55vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .composer {
   border-top: 1px solid var(--border);
   background: var(--panel);

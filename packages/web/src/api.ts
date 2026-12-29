@@ -27,6 +27,7 @@ import type {
   SessionDetailResponse,
   SessionDto,
   SessionPatchRequest,
+  ToolArtifactResponse,
   UndoResponse,
   UsageResponse,
   WorkspaceDto,
@@ -186,6 +187,11 @@ export const api = {
   },
   sessionExportUrl(id: string, format: 'md' | 'json'): string {
     return `/api/sessions/${encodeURIComponent(id)}/export?format=${format}`;
+  },
+  sessionArtifact(id: string, toolCallId: string): Promise<ToolArtifactResponse> {
+    return request(
+      `/api/sessions/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(toolCallId)}`,
+    );
   },
   approvals(status?: string, sessionId?: string): Promise<{ approvals: Approval[] }> {
     return request(`/api/approvals${query({ ...(status !== undefined ? { status } : {}), ...(sessionId !== undefined ? { sessionId } : {}) })}`);
