@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { expect, test, type Route } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
 
 const TOKEN = 'e2e-token-123';
 
@@ -138,6 +138,8 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   await expect(page.getByTestId('message-user').last()).toContainText('总结已完成的工作');
   // Ephemeral streaming bubble appears before the durable assistant message.
   await expect(page.getByTestId('message-streaming')).toBeVisible();
+  await expect(page.getByTestId('message-streaming')).toHaveAttribute('aria-live', 'polite');
+  await expect(page.getByTestId('message-streaming')).toHaveAttribute('role', 'status');
   await expect(page.getByTestId('message-assistant').last()).toContainText('已完成 hello.txt 的创建。');
   await expect(page.getByTestId('message-streaming')).toHaveCount(0);
 
@@ -805,4 +807,330 @@ test('file links show a readable prompt when no workspace is available', async (
   await linkMessage.getByTestId('file-link').click();
   await expect(page.getByTestId('files-page')).toBeVisible();
   await expect(page.getByTestId('files-page').locator('.alert.error')).toContainText('尚未添加工作区');
+});
+
+const MOCK_SESSION_NOW = '2026-12-30T00:00:00.000Z';
+
+function buildMockSession(sessionId: string) {
+  const session = {
+    id: sessionId,
+    workspaceId: 'virtual-workspace',
+    title: '响应式布局演示',
+    modelRef: 'Fixture/demo',
+    permissionMode: 'auto',
+    status: 'idle',
+    createdAt: MOCK_SESSION_NOW,
+    updatedAt: MOCK_SESSION_NOW,
+    archived: false,
+    contextEpoch: 0,
+  };
+  const detail = {
+    session,
+    workspace: {
+      id: 'virtual-workspace',
+      path: '/virtual/workspace',
+      pathReal: '/virtual/workspace',
+      name: 'virtual',
+      createdAt: MOCK_SESSION_NOW,
+    },
+    messages: [
+      {
+        id: 'msg-user-1',
+        sessionId,
+        seq: 1,
+        role: 'user',
+        kind: 'user',
+        content: '你好',
+        internal: false,
+        epoch: 0,
+        createdAt: MOCK_SESSION_NOW,
+      },
+      {
+        id: 'msg-assistant-1',
+        sessionId,
+        seq: 2,
+        role: 'assistant',
+        kind: 'assistant',
+        content: '布局正常。',
+        internal: false,
+        epoch: 0,
+        createdAt: MOCK_SESSION_NOW,
+      },
+    ],
+    turns: [],
+    runs: [],
+    usage: {},
+    callUsage: [],
+    snapshots: [],
+    pendingApprovals: [],
+    reviews: [],
+    changes: [],
+    maxContextTokens: 100000,
+  };
+  const bootstrap = {
+    needsOnboarding: false,
+    config: {
+      settings: {
+        permissionMode: 'auto',
+        rounds: { default: 10, limit: 50 },
+        memory: { enabled: true },
+        compaction: { threshold: 0.8 },
+        command: { timeoutMs: 120000 },
+      },
+      models: null,
+      needs_onboarding: false,
+      data_dir: '/virtual/cra2',
+      config_errors: [],
+    },
+    presets: [],
+    workspaces: [],
+    sessions: [session],
+    defaultPermissionMode: 'auto',
+    memoryEnabled: true,
+    environment: { platform: 'linux', os: 'linux', node: '24', cwd: '/virtual/workspace' },
+  };
+  return { bootstrap, detail };
+}
+
+/** Mounts the chat view against a single fake session with optional pending approvals. */
+async function mockChatSession(
+  page: Page,
+  sessionId: string,
+  approvals: Array<Record<string, unknown>> = [],
+): Promise<void> {
+  const { bootstrap, detail } = buildMockSession(sessionId);
+  let pending = [...approvals];
+  await page.route('**/api/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/bootstrap') {
+      await route.fulfill({ json: bootstrap });
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}`) {
+      await route.fulfill({ json: detail });
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}/events`) {
+      await route.fulfill({ json: { events: [], latestSeq: 0 } });
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}/stream`) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: ': ok\n\n',
+      });
+      return;
+    }
+    if (url.pathname === '/api/approvals') {
+      await route.fulfill({ json: { approvals: pending } });
+      return;
+    }
+    if (url.pathname.startsWith('/api/approvals/') && url.pathname.endsWith('/decision')) {
+      const current = pending[0] ?? {};
+      pending = [];
+      await route.fulfill({
+        json: {
+          approval: {
+            ...current,
+            status: 'denied',
+            decision: { allow: false, scope: 'once', decidedBy: 'user' },
+          },
+        },
+      });
+      return;
+    }
+    await route.continue();
+  });
+}
+
+test('right panel collapse persists, expands the main column, and works from the keyboard', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await mockChatSession(page, 'layout-demo-session');
+  await page.goto(`/?token=${TOKEN}`);
+  await expect(page.getByTestId('chat-view')).toBeVisible();
+
+  const panel = page.getByTestId('right-panel');
+  const toggle = page.getByTestId('right-panel-toggle');
+  await expect(panel).toBeVisible();
+  await expect(panel).toHaveAttribute('id', 'chat-right-panel');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(toggle).toHaveAttribute('aria-controls', 'chat-right-panel');
+  await expect(toggle).toHaveAccessibleName('收起右侧面板');
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+  ).toBe(true);
+  const expandedWidth = await page
+    .locator('.chat-column')
+    .evaluate((element) => element.getBoundingClientRect().width);
+
+  // Native buttons activate with Enter or Space.
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(panel).toBeHidden();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toHaveAccessibleName('展开右侧面板');
+  expect(await page.evaluate(() => window.localStorage.getItem('cra2.rightPanelCollapsed'))).toBe('true');
+  const collapsedWidth = await page
+    .locator('.chat-column')
+    .evaluate((element) => element.getBoundingClientRect().width);
+  expect(collapsedWidth).toBeGreaterThan(expandedWidth);
+
+  await page.reload();
+  await expect(page.getByTestId('chat-view')).toBeVisible();
+  await expect(page.getByTestId('right-panel')).toBeHidden();
+  await expect(page.getByTestId('right-panel-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('right-panel-toggle')).toHaveText('展开右侧面板');
+  await page.getByTestId('right-panel-toggle').focus();
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('right-panel')).toBeVisible();
+  expect(await page.evaluate(() => window.localStorage.getItem('cra2.rightPanelCollapsed'))).toBe('false');
+});
+
+test('narrow viewport avoids horizontal overflow and keeps the chat key path usable', async ({
+  page,
+}) => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'cra2-e2e-narrow-ws-'));
+  writeFileSync(path.join(workspace, 'note.txt'), 'narrow test\n');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/?token=${TOKEN}`);
+  await expect(page.getByTestId('empty-chat-page').or(page.getByTestId('chat-view'))).toBeVisible();
+
+  await page.evaluate(async (workspacePath) => {
+    const workspaceResponse = await fetch('/api/workspaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: workspacePath }),
+    });
+    if (!workspaceResponse.ok) {
+      throw new Error(`workspace create failed: ${String(workspaceResponse.status)}`);
+    }
+    const createdWorkspace = (await workspaceResponse.json()) as { workspace: { id: string } };
+    const sessionResponse = await fetch('/api/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ workspaceId: createdWorkspace.workspace.id }),
+    });
+    if (!sessionResponse.ok) {
+      throw new Error(`session create failed: ${String(sessionResponse.status)}`);
+    }
+    const createdSession = (await sessionResponse.json()) as { session: { id: string } };
+    window.localStorage.setItem('cra2.sessionId', createdSession.session.id);
+    window.localStorage.setItem('cra2.workspaceId', createdWorkspace.workspace.id);
+  }, workspace);
+  await page.reload();
+  await expect(page.getByTestId('chat-view')).toBeVisible();
+
+  const noOverflow = async (): Promise<boolean> =>
+    page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+
+  // The right panel stays collapsed by default at narrow widths and does not squeeze the main column.
+  const panel = page.getByTestId('right-panel');
+  const toggle = page.getByTestId('right-panel-toggle');
+  await expect(panel).toBeHidden();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toBeVisible();
+  expect(await noOverflow()).toBe(true);
+
+  // Composer and message flow remain usable.
+  const input = page.getByLabel('消息输入');
+  await expect(input).toBeVisible();
+  await input.fill('narrow-viewport-test');
+  const send = page.getByTestId('send-button');
+  await expect(send).toBeEnabled();
+  // Enter sends the message, proving the composer key path works without a pointer.
+  await input.press('Enter');
+  await expect(page.getByTestId('message-user').last()).toContainText('narrow-viewport-test');
+  await expect(page.getByTestId('message-assistant').last()).toContainText('收到：narrow-viewport-test');
+  expect(await noOverflow()).toBe(true);
+
+  // Opening the panel at narrow width shows an in-viewport overlay drawer.
+  await toggle.click();
+  await expect(panel).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const panelBox = await panel.boundingBox();
+  expect(panelBox).not.toBeNull();
+  expect(panelBox?.x ?? -1).toBeGreaterThanOrEqual(0);
+  expect((panelBox?.x ?? 0) + (panelBox?.width ?? 0)).toBeLessThanOrEqual(391);
+  expect(await noOverflow()).toBe(true);
+  await toggle.click();
+  await expect(panel).toBeHidden();
+
+  // A mid-narrow viewport also avoids horizontal scrolling.
+  await page.setViewportSize({ width: 800, height: 600 });
+  await expect(input).toBeVisible();
+  expect(await noOverflow()).toBe(true);
+});
+
+test('approval modal traps focus, closes with Escape, and returns focus to its reopen control', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const approval = {
+    id: 'appr-e2e-1',
+    sessionId: 'approval-demo-session',
+    runId: 'run-1',
+    toolCallId: 'call-1',
+    tool: 'write_file',
+    args: { path: 'hello.txt' },
+    purpose: '创建示例文件',
+    risk: { level: 'medium', reasons: ['写入工作区文件需要审批'] },
+    status: 'pending',
+    createdAt: MOCK_SESSION_NOW,
+    timeoutMs: 60000,
+  };
+  await mockChatSession(page, 'approval-demo-session', [approval]);
+  await page.goto(`/?token=${TOKEN}`);
+
+  const modal = page.getByTestId('approval-modal');
+  await expect(modal).toBeVisible();
+  const dialog = page.getByTestId('approval-dialog');
+  await expect(dialog).toHaveAttribute('role', 'dialog');
+  await expect(dialog).toHaveAttribute('aria-modal', 'true');
+  const labelledBy = await dialog.getAttribute('aria-labelledby');
+  expect(labelledBy).not.toBeNull();
+  const headingText = await page.evaluate(
+    (id) => (id === null ? null : (document.getElementById(id)?.textContent ?? null)),
+    labelledBy,
+  );
+  expect(headingText).toContain('需要审批：写入文件');
+
+  const focusIsInsideDialog = async (): Promise<boolean> =>
+    page.evaluate(() => {
+      const dialogElement = document.querySelector('[data-testid="approval-dialog"]');
+      return (
+        dialogElement !== null &&
+        document.activeElement !== null &&
+        dialogElement.contains(document.activeElement)
+      );
+    });
+  await expect.poll(focusIsInsideDialog).toBe(true);
+  for (let index = 0; index < 6; index += 1) {
+    await page.keyboard.press('Tab');
+    await expect.poll(focusIsInsideDialog).toBe(true);
+  }
+
+  // Escape dismisses the modal without deciding; the pending approval stays reachable.
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  const reopen = page.getByTestId('approval-reopen');
+  await expect(reopen).toBeVisible();
+  await expect(reopen).toContainText('处理待审批（1）');
+  await expect(reopen).toBeFocused();
+
+  // Reopen with the keyboard; Escape again returns focus to the trigger button.
+  await page.keyboard.press('Enter');
+  await expect(modal).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  await expect(reopen).toBeFocused();
+
+  // Reopen and deny: the decided approval clears the modal and the reopen control.
+  await reopen.click();
+  await expect(modal).toBeVisible();
+  await page.getByTestId('approval-deny').click();
+  await expect(modal).toHaveCount(0);
+  await expect(page.getByTestId('approval-reopen')).toHaveCount(0);
 });

@@ -277,7 +277,11 @@ describe('ToolOutputModal states', () => {
     const html = renderModal({ status: 'loading' });
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-modal="true"');
-    expect(html).toContain('aria-label="完整输出：读取文件"');
+    const labelledBy = /aria-labelledby="([^"]+)"/.exec(html)?.[1] ?? '';
+    expect(labelledBy).not.toBe('');
+    expect(html).toContain(`id="${labelledBy}"`);
+    expect(html).toContain('完整输出 · 读取文件');
+    expect(html).not.toContain('aria-label="完整输出：读取文件"');
     expect(html).toContain('正在加载完整输出…');
     expect(html).toContain('data-testid="tool-output-close"');
     expect(html).toContain('aria-label="关闭完整输出"');
