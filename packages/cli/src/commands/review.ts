@@ -148,8 +148,10 @@ export async function runReview(
       maxContextTokens: core.config.getMaxContextTokens(),
       compactionThreshold: settings.compaction.threshold,
       summarizer: createLlmSummarizer({ model: llm }),
-      onSummaryFallback: ({ reason }) => {
-        io.stderr(`警告：上下文压缩摘要回退到确定性折叠（${reason}）\n`);
+      onSummaryFallback: ({ reason, errorMessage }) => {
+        io.stderr(
+          `警告：上下文压缩摘要回退到确定性折叠（${reason}${errorMessage !== undefined ? `：${errorMessage}` : ''}）\n`,
+        );
       },
     });
     const memory = settings.memory.enabled
@@ -177,6 +179,11 @@ export async function runReview(
       dataDir: config.paths.dataDir,
       env: io.env as EnvInput,
       ...(settingsTimeoutMs !== undefined || execTimeoutSeconds !== undefined ? { timeoutSources } : {}),
+      onDiagnostic: (diagnostic) => {
+        io.stderr(
+          `警告：审查会话终态持久化失败（${diagnostic.code}）：${diagnostic.message}\n`,
+        );
+      },
       ...(deps.clock !== undefined ? { clock: deps.clock } : {}),
     });
     const stdin = useStdin ? await io.readStdin() : undefined;

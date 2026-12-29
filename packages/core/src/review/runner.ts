@@ -1,7 +1,11 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { PermissionMode, PermissionRule, ReviewKind, ReviewResult, ReviewTarget, UsageSummary } from '@cra2/protocol';
-import { createSessionAgent, type AgentEvent } from '../agent/session-agent.js';
+import {
+  createSessionAgent,
+  type AgentEvent,
+  type SessionAgentDiagnostic,
+} from '../agent/session-agent.js';
 import type { ChatModelPort } from '../llm/model.js';
 import type { ContextManager } from '../context/manager.js';
 import type { EnvInput } from '../command/env.js';
@@ -54,6 +58,8 @@ export interface ReviewRunnerOptions {
   };
   tracker?: ReadTracker;
   clock?: () => Date;
+  /** Observable sink for terminal persistence diagnostics inside review sessions. */
+  onDiagnostic?: (diagnostic: SessionAgentDiagnostic) => void;
   maxFiles?: number;
   maxTotalBytes?: number;
   maxRounds?: number;
@@ -323,6 +329,7 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
       maxRounds: input.maxRounds,
       runKind: 'review',
       headless: true,
+      ...(options.onDiagnostic !== undefined ? { onDiagnostic: options.onDiagnostic } : {}),
       ...(input.onEvent !== undefined ? { eventSink: input.onEvent } : {}),
     });
 

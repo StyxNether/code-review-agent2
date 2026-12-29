@@ -946,6 +946,11 @@ async function runAgentCase(
     eventSink: (event) => {
       eventsRaw.push(event);
     },
+    onDiagnostic: (diagnostic) => {
+      process.stderr.write(
+        `[eval] 会话 ${diagnostic.sessionId} run ${diagnostic.runId} 终态持久化失败（${diagnostic.code}）：${diagnostic.message}\n`,
+      );
+    },
     clock: storage.database.clock,
   });
   const result = await agent.sendMessage({

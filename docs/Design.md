@@ -260,7 +260,7 @@ interface ToolResult {
 
 - `Workspace` 负责：根路径 `realpath` 归一、Windows 盘符/UNC/大小写不敏感比较、symlink/junction 解析后做包含检查、禁止路径（数据目录 `~/.cra2`、`~/.crw2`、`~/.cra` 及凭证类文件）。
 - 相对路径以工作区根解析；绝对路径、`~`、`..` 越界一律拒绝或走“工作区外访问”审批（默认拒绝；`full` 模式也需显式 `allowOutsideWorkspace` 规则才放行，硬拒绝数据目录/凭证）。
-- 隐藏文件：默认工具可见 `.github/` 等普通隐藏文件（原 H2 一刀切拒绝被修正）；**凭证类路径/模式**（`.env`、`.env.*`、`*.pem`、`*.key`、`id_rsa*`、`.npmrc`、`.netrc`、`credentials*`、`.ssh/`、`.aws/` 等）读取在所有模式下均需审批（除非显式允许规则）；审批通过后允许把内容返回给模型用于当前推理（内存中），但**持久化的事件/数据库/审批预览/diff/artifacts 必须对凭证值掩码脱敏**；可由设置扩展模式。**凭证类文件的写前快照不保存可恢复原文**：不生成 `backup_path` 备份文件（快照记录 `before_exists=true` 且无备份），回滚该文件会被拒绝（`StorageError` code=`unrecoverable`），因此 `<dataDir>/artifacts/**` 不会出现密钥原文；`apply_patch` 预校验直接拒绝凭证路径。
+- 隐藏文件：默认工具可见 `.github/` 等普通隐藏文件（原 H2 一刀切拒绝被修正）；**凭证类路径/模式**（`.env`、`.env.*`、`*.pem`、`*.key`、`id_rsa*`、`.npmrc`、`.netrc`、`credentials*`、`.ssh/`、`.aws/` 等）读取在所有模式下均需审批（除非显式允许规则）；审批通过后允许把内容返回给模型用于当前推理（内存中），但**持久化的事件/数据库/审批预览/diff/artifacts 必须对凭证值掩码脱敏**；可由设置扩展模式。**凭证类文件的写前快照不保存可恢复原文**：已存在文件不生成 `backup_path` 备份文件（快照记录 `redacted=true` 且无备份），回滚该文件会被拒绝（`StorageError` code=`unrecoverable`）；新建文件快照 `before_exists=false`（回滚仅删除新建文件，不涉及原文）；因此 `<dataDir>/artifacts/**` 不会出现密钥原文；`apply_patch` 预校验直接拒绝凭证路径。
 - 文件写入后父目录按需创建；路径规范化后不得逃出根；删除/移动等破坏性操作走 `apply_patch` 或 `run_command` 审批。
 - 这些路径约束与硬拒绝检查作用于工具参数与 `run_command` 的尽力命令解析，**不能约束任意 shell 语义产生的副作用**（本系统非沙箱，见 §17）。
 
@@ -561,7 +561,7 @@ interface MemoryEntry {
 - `call_usage(id, session_id, run_id, call_index, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, cache_hit_rate, static_prefix_fingerprint, request_prefix_fingerprint, context_epoch, duration_ms, finish_reason, created_at)`
 - `context_snapshots(id, session_id, epoch, summary_message_id, retained_from_seq, covers_seq_start, covers_seq_end, tokens_before, tokens_after, summary_tokens, created_at)`
 - `approvals(id, session_id, run_id, tool_call_id, tool, args_json, purpose, command, preview_json, risk_json, status, decision_json, created_at, resolved_at, timeout_ms)`（见 §7.4）
-- `file_snapshots(id, session_id, run_id, turn_id, path, before_exists, before_hash, after_hash, backup_path, created_at)` — write/edit/apply_patch 写前快照，支持按 turn 回滚（凭证类路径不写备份文件且不可回滚，见 §6.2）
+- `file_snapshots(id, session_id, run_id, turn_id, path, before_exists, before_hash, after_hash, backup_path, redacted, created_at)` — write/edit/apply_patch 写前快照，支持按 turn 回滚（凭证类路径 `redacted=1`、不写备份文件且已存在文件不可回滚，见 §6.2）
 - `patch_journal(id, session_id, run_id, tool_call_id, status, entries_json, journal_path, created_at, finished_at)` — apply_patch 提交日志；启动时恢复未完成项
 - `memories(id, scope, project_id, kind, key, content, evidence_json, status, origin, quarantined, supersedes_id, valid_from, valid_until, importance, created_at, updated_at, last_used_at, access_count, deleted_at)` + `memories_fts`（FTS5 虚表；CJK 用 trigram，SQLite ≥3.34）+ `memory_events(id, memory_id, session_id, action, before_json, after_json, actor, created_at)`（append-only）
 - `reviews(id, run_id, session_id, workspace_id, kind, target_json, result_json, report_path, created_at)`
@@ -775,7 +775,7 @@ interface EphemeralEvent<T = unknown> {
 ## 17. 风险与限制
 
 - 命令执行仍在本机用户权限下运行；**非沙箱**。审批/风险规则、硬拒绝与工作区检查只约束工具参数与命令的尽力解析，**不能约束任意 shell 展开/副作用的最终效果**，仅提供纵深防御而非强隔离；文档与 UI 明确提示。`full` 仅抑制普通审批，凭证类读取与工作区外访问仍受门禁约束（除非显式允许规则）。
-- 凭证文件经审批读取后内容可在进程内存中返回模型，但持久化的事件/数据库/预览/diff/artifacts 一律掩码；凭证类文件的写前快照不保存原文且不可回滚（无 `backup_path`）；`apply_patch` 拒绝凭证路径；命令完整输出与审查报告落盘前对明显密钥模式掩码。若模型在回复中转述仍可能出现在会话或报告文本中，用户需自行判断。
+- 凭证文件经审批读取后内容可在进程内存中返回模型，但持久化的事件/数据库/预览/diff/artifacts 一律掩码；凭证类文件的写前快照不保存原文——已存在文件无 `backup_path`（`redacted=true`）且回滚被拒绝，新建文件仅记录之前不存在（回滚仅删除新建文件）；`apply_patch` 拒绝凭证路径；命令完整输出与审查报告落盘前对明显密钥模式掩码。若模型在回复中转述仍可能出现在会话或报告文本中，用户需自行判断。
 - 编码探测对罕见编码可能误判；对不可表示的新字符拒绝写入（比损坏好）；GB18030 等需测试覆盖。
 - `apply_patch` 提交不是跨文件原子事务：提交中途失败只能尽力回滚并依赖 `patch_journal` 启动恢复，极端情况下仍需人工处理。
 - langchain/langgraph JS 版本迭代快：锁定版本；升级须全量回归；核心类型不越界以限制影响面。

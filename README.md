@@ -123,7 +123,7 @@ cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 ## 限制
 
 - 命令执行在本机用户权限下运行，**非沙箱**；权限模式、风险规则、硬拒绝与工作区检查只约束工具参数与尽力命令解析，不约束任意 shell 展开/副作用，仅提供纵深防御而非强隔离；`full` 仍受凭证类读取与工作区外门禁约束；审查/编码不可信代码时请使用 `ask` 模式或禁用执行
-- 凭证文件经审批读取后可在内存中返回模型，但持久化事件/数据库/预览/diff/artifacts 一律掩码；**凭证类文件的写前快照不保存可恢复原文（不生成备份文件、不可回滚该文件）**，确保 `<dataDir>/artifacts/**` 不出现密钥原文；`apply_patch` 直接拒绝凭证路径，命令完整输出与审查报告落盘前对 `sk-*` 与 `key=value` 类明显密钥模式掩码；模型回复中的转述仍可能进入会话或报告文本
+- 凭证文件经审批读取后可在内存中返回模型，但持久化事件/数据库/预览/diff/artifacts 一律掩码；**凭证类文件的写前快照不保存可恢复原文**——已存在文件不生成备份文件且回滚被拒绝，新建文件仅记录“之前不存在”（回滚仅删除新建文件，不涉及密钥原文）——确保 `<dataDir>/artifacts/**` 不出现密钥原文；`apply_patch` 直接拒绝凭证路径，命令完整输出与审查报告落盘前对 `sk-*` 与 `key=value` 类明显密钥模式掩码；模型回复中的转述仍可能进入会话或报告文本
 - `apply_patch` 提交不是跨文件原子事务：内存预校验全成全败，提交中途失败仅能尽力回滚并依赖启动恢复日志
 - 不支持 PDF、图片、音视频、二进制内容；不支持向量嵌入检索（预留接口）；不做 LSP/符号级索引
 - 上下文压缩有损（新 epoch 摘要 ≤4000 tokens，原始轨迹与旧 epoch 行保留在数据库）；本地服务仅绑定 127.0.0.1
@@ -146,16 +146,16 @@ cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 3. 在右侧面板查看变更 diff 并回滚/撤销，或查看上下文用量与缓存命中率。
 4. 打开“代码审查”页：路径留空直接审查整个工作区（或输入 `buggy.py`）→ 展示 findings、严重级别过滤与 Markdown/JSON 报告。
 5. 打开“记忆”页：默认选中工作区同时展示项目/用户记忆，新建/确认记忆并搜索，查看来源证据与隔离候选。
-6. 终端执行 `cra2 review buggy.py --json`（展示退出码）与 `cra2 eval`（离线评测 9/9 通过）。
+6. 终端执行 `pnpm cra2 review buggy.py --json`（展示退出码）与 `pnpm cra2 eval`（离线评测 9/9 通过）。
 
 录制时不要展示真实 API key、个人路径或其他敏感信息（界面与日志只出现掩码值如 `sk-***`）。
 
 ### 备份包准备步骤
 
-在仓库根目录的上一级执行：
+在仓库根目录执行（压缩包写到上一级目录；也可以在上一级执行 `git -C code-review-agent2 archive --format=zip --prefix=code-review-agent2/ -o "<学号姓名>.zip" HEAD`）：
 
 ```bash
-git archive --format=zip --prefix=code-review-agent2/ -o "<学号姓名>.zip" HEAD
+git archive --format=zip --prefix=code-review-agent2/ -o "../<学号姓名>.zip" HEAD
 ```
 
 - `git archive` 只打包已跟踪的源码、测试、配置与文档，自动排除 `node_modules/`、`out/`、`.git/`、`.env*`、本地数据目录（`~/.cra2` / `CRA2_HOME`）与 `*.pptx` 等未入库文件，通常远小于 200 MB。
@@ -174,7 +174,7 @@ pnpm test:e2e                    # Playwright 关键路径（使用本机 Chrome
 pnpm cra2 eval                   # 离线评测用例（假模型，不联网）
 ```
 
-测试内禁止真实网络调用（LLM 一律 mock；评测仅使用脚本化模型）。pnpm 11 的原生依赖构建许可在 `pnpm-workspace.yaml` 的 `allowBuilds`（等价于 `onlyBuiltDependencies`）中显式允许 `better-sqlite3`、`@vscode/ripgrep`，干净安装后原生二进制可直接工作。`AGENTS.md` 与 `docs/PROGRESS.md` 为本地维护的开发辅助文档，不随仓库分发。
+测试内禁止真实网络调用（LLM 一律 mock；评测仅使用脚本化模型）。pnpm 11 的原生依赖构建许可在 `pnpm-workspace.yaml` 的 `allowBuilds`（等价于 `onlyBuiltDependencies`）中显式允许 `better-sqlite3`、`@vscode/ripgrep`，干净安装后原生二进制可直接工作。本地开发辅助文档不随仓库分发（不入库）。
 
 ## 路线图
 

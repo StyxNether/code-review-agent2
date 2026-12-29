@@ -6,7 +6,12 @@ import type { CliDeps } from '../deps.js';
 import { CliError, CliUsageError } from '../errors.js';
 import type { CliIo } from '../io.js';
 import { defaultWebDistDir } from '../paths.js';
-import { createCliConfig, envWriterFor, warnInvalidSettings } from '../services.js';
+import {
+  createCliConfig,
+  envWriterFor,
+  formatErrorMessage,
+  warnInvalidSettings,
+} from '../services.js';
 
 export const SERVE_HELP = `用法：cra2 [serve] [选项]
 
@@ -93,6 +98,13 @@ export async function runServe(
       envWriter: envWriterFor(io, deps),
       webDistDir,
       defaultCwd: io.cwd,
+      logger: {
+        info: (message) => io.stderr(`[cra2] ${formatErrorMessage(message)}\n`),
+        error: (message, error) => {
+          const detail = error === undefined ? '' : `：${formatErrorMessage(error)}`;
+          io.stderr(`[cra2] ${formatErrorMessage(message)}${detail}\n`);
+        },
+      },
       ...(deps.clock !== undefined ? { clock: deps.clock } : {}),
       ...(port !== undefined ? { port } : {}),
     });

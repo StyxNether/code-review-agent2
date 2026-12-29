@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -131,6 +131,15 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   await page.getByTestId('review-run').click();
   await expect(reviewResult).toContainText('kind: project');
   await expect(reviewResult).toContainText('发现 1 个严重问题');
+  const latestReview = await page.evaluate(async () => {
+    const response = await fetch('/api/reviews');
+    const data = (await response.json()) as {
+      reviews: Array<{ target: { kind: string; root: string } }>;
+    };
+    return data.reviews.at(-1);
+  });
+  expect(latestReview?.target.kind).toBe('project');
+  expect(latestReview?.target.root.toLowerCase()).toBe(realpathSync(workspace).toLowerCase());
 
   // --- Memory page ---
   const workspaceId = await page.evaluate(async () => {
@@ -140,37 +149,50 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   });
   expect(workspaceId).not.toBe('');
   await page.evaluate(async (projectId) => {
-    const response = await fetch('/api/memory', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
+    const seeds = [
+      {
         kind: 'semantic',
         scope: 'project',
         projectId,
         content: 'E2E 项目记忆：使用 vitest 测试',
         evidence: ['端到端测试预置'],
-      }),
-    });
-    if (!response.ok) {
-      throw new Error(`seed project memory failed: ${String(response.status)}`);
+      },
+      {
+        kind: 'semantic',
+        scope: 'user',
+        content: 'E2E 使用 pnpm 管理依赖',
+        evidence: ['端到端测试预置'],
+      },
+    ];
+    for (const seed of seeds) {
+      const response = await fetch('/api/memory', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(seed),
+      });
+      if (!response.ok) {
+        throw new Error(`seed memory failed: ${String(response.status)}`);
+      }
     }
   }, workspaceId);
   await page.getByRole('button', { name: '记忆', exact: true }).click();
   await expect(page.getByTestId('memory-page')).toBeVisible();
   await expect(page.getByLabel('项目工作区（筛选）')).toHaveValue(workspaceId);
-  await expect(page.getByTestId('memory-card').first()).toContainText('E2E 项目记忆：使用 vitest 测试');
-  await page.getByLabel('新记忆内容').fill('E2E 使用 pnpm 管理依赖');
-  await page.getByLabel('新记忆证据').fill('端到端测试');
-  await page.getByRole('button', { name: '写入记忆' }).click();
   await expect(page.getByTestId('memory-card')).toHaveCount(2);
   await expect(page.getByTestId('memory-page')).toContainText('E2E 项目记忆：使用 vitest 测试');
   await expect(page.getByTestId('memory-page')).toContainText('E2E 使用 pnpm 管理依赖');
+  await page.getByLabel('新记忆内容').fill('E2E 偏好简洁输出');
+  await page.getByLabel('新记忆证据').fill('端到端测试');
+  await page.getByRole('button', { name: '写入记忆' }).click();
+  await expect(page.getByTestId('memory-card')).toHaveCount(3);
+  await expect(page.getByTestId('memory-page')).toContainText('E2E 偏好简洁输出');
   // Clearing the workspace filter keeps the anti-leak rule: only user memories.
   await page.getByLabel('项目工作区（筛选）').selectOption('');
-  await expect(page.getByTestId('memory-card')).toHaveCount(1);
-  await expect(page.getByTestId('memory-card').first()).toContainText('E2E 使用 pnpm 管理依赖');
-  await page.getByLabel('项目工作区（筛选）').selectOption(workspaceId);
   await expect(page.getByTestId('memory-card')).toHaveCount(2);
+  await expect(page.getByTestId('memory-page')).toContainText('E2E 使用 pnpm 管理依赖');
+  await expect(page.getByTestId('memory-page')).not.toContainText('E2E 项目记忆：使用 vitest 测试');
+  await page.getByLabel('项目工作区（筛选）').selectOption(workspaceId);
+  await expect(page.getByTestId('memory-card')).toHaveCount(3);
   await page.getByLabel('搜索记忆').fill('pnpm');
   await page.getByRole('button', { name: '搜索', exact: true }).click();
   await expect(page.getByTestId('memory-search-result')).toContainText('命中 1 条');

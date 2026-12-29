@@ -43,6 +43,10 @@ describe('cra2 serve', () => {
     expect(captured?.defaultCwd).toBe(ctx.workspace);
     expect(captured?.webDistDir?.endsWith(`${path.sep}web${path.sep}dist`)).toBe(true);
     expect(typeof captured?.envWriter?.set).toBe('function');
+    expect(typeof captured?.logger?.error).toBe('function');
+    captured?.logger?.error('诊断信息 sk-secret-123456');
+    expect(io.stderrText).toContain('[cra2] 诊断信息');
+    expect(io.stderrText).not.toContain('sk-secret-123456');
     expect(io.browserUrls).toEqual([]);
     expect(io.stdoutText).toContain('http://127.0.0.1:45678/?token=fake-token');
     expect(io.stdoutText).toContain('首次引导');

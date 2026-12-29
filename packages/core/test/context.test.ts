@@ -602,6 +602,7 @@ describe('context manager: compaction and epochs', () => {
     });
     expect(failed.usedFallback).toBe(true);
     expect(failed.fallbackReason).toBe('summarizer_error');
+    expect(failed.fallbackError).toContain('llm down');
 
     const slow = createLlmSummarizer({
       model: new ScriptedChatModel([{ content: '迟到的摘要', delayMs: 500 }]),
@@ -610,6 +611,27 @@ describe('context manager: compaction and epochs', () => {
     const timedOut = await generateSummary({ sessionId: 's1', messages, maxTokens: 4000, summarizer: slow });
     expect(timedOut.usedFallback).toBe(true);
     expect(timedOut.fallbackReason).toBe('summarizer_error');
+    expect(timedOut.fallbackError).toContain('超时');
+
+    // A model port that ignores AbortSignal must not hang the summarizer.
+    const hangingModel = {
+      modelRef: 'Test/hanging',
+      model: 'hanging',
+      invoke: () => new Promise<never>(() => undefined),
+      async *stream() {
+        // Never yields.
+      },
+    };
+    const hanging = createLlmSummarizer({ model: hangingModel, timeoutMs: 20 });
+    const hangResult = await generateSummary({
+      sessionId: 's1',
+      messages,
+      maxTokens: 4000,
+      summarizer: hanging,
+    });
+    expect(hangResult.usedFallback).toBe(true);
+    expect(hangResult.fallbackReason).toBe('summarizer_error');
+    expect(hangResult.fallbackError).toContain('超时');
 
     const controller = new AbortController();
     controller.abort();
@@ -656,7 +678,9 @@ describe('context manager: compaction and epochs', () => {
       expect(second.usedFallbackSummary).toBe(true);
       expect(second.epoch).toBe(2);
       expect(second.summaryMessage.content).toContain('上下文摘要（确定性折叠）');
-      expect(fallbacks).toEqual([{ sessionId: session.id, reason: 'summarizer_error' }]);
+      expect(fallbacks).toEqual([
+        { sessionId: session.id, reason: 'summarizer_error', errorMessage: 'summarizer down' },
+      ]);
     } finally {
       storage.close();
     }

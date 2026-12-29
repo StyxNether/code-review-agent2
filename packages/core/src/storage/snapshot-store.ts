@@ -18,6 +18,8 @@ export interface FileSnapshotRecord {
   beforeHash?: string;
   afterHash?: string;
   backupPath?: string;
+  /** True when the snapshot intentionally omitted recoverable plaintext (credential paths). */
+  redacted?: boolean;
   createdAt: string;
 }
 
@@ -68,6 +70,7 @@ function rowToRecord(row: SnapshotRow): FileSnapshotRecord {
     ...(row.beforeHash !== null ? { beforeHash: row.beforeHash } : {}),
     ...(row.afterHash !== null ? { afterHash: row.afterHash } : {}),
     ...(row.backupPath !== null ? { backupPath: row.backupPath } : {}),
+    ...(row.redacted !== 0 ? { redacted: true } : {}),
     createdAt: row.createdAt,
   };
 }
@@ -119,6 +122,7 @@ export function createSnapshotStore(database: StorageDatabase): SnapshotStore {
           ? { afterHash: sha256Hex(input.afterBytes) }
           : {}),
         ...(backupPath !== undefined ? { backupPath } : {}),
+        ...(credential ? { redacted: true } : {}),
         createdAt: database.now(),
       };
       orm
@@ -133,6 +137,7 @@ export function createSnapshotStore(database: StorageDatabase): SnapshotStore {
           beforeHash: record.beforeHash ?? null,
           afterHash: record.afterHash ?? null,
           backupPath: record.backupPath ?? null,
+          redacted: credential ? 1 : 0,
           createdAt: record.createdAt,
         })
         .run();
@@ -159,7 +164,7 @@ export function createSnapshotStore(database: StorageDatabase): SnapshotStore {
         return { snapshot, action: 'deleted', path: snapshot.path };
       }
       if (snapshot.backupPath === undefined) {
-        if (isCredentialPath(snapshot.path)) {
+        if (snapshot.redacted === true || isCredentialPath(snapshot.path)) {
           throw new StorageError(
             `凭证类文件写前快照不保存可恢复原文，无法回滚该文件：${snapshot.path}`,
             'unrecoverable',

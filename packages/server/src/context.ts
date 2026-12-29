@@ -21,6 +21,7 @@ import {
   type SessionRecord,
   type SessionService,
   type Workspace,
+  maskSecrets,
 } from '@cra2/core';
 import type { AgentEvent } from '@cra2/core';
 import type { DurableEventType, EventEnvelope } from '@cra2/protocol';
@@ -66,8 +67,16 @@ export interface ServerContext {
 }
 
 const DEFAULT_LOGGER: ServerLogger = {
-  info: () => undefined,
-  error: () => undefined,
+  info: (message) => {
+    process.stderr.write(`[cra2] ${maskSecrets(message)}\n`);
+  },
+  error: (message, error) => {
+    const detail =
+      error === undefined ? undefined : error instanceof Error ? error.message : String(error);
+    process.stderr.write(
+      `[cra2] ${maskSecrets(message)}${detail !== undefined && detail !== '' ? `：${maskSecrets(detail)}` : ''}\n`,
+    );
+  },
 };
 
 /**
@@ -104,8 +113,10 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
         return session === undefined ? undefined : llmForSession(session);
       },
     }),
-    onSummaryFallback: ({ sessionId, reason }) => {
-      logger.error(`会话 ${sessionId} 上下文压缩摘要不可用，已回退确定性折叠（${reason}）`);
+    onSummaryFallback: ({ sessionId, reason, errorMessage }) => {
+      logger.error(
+        `会话 ${sessionId} 上下文压缩摘要不可用，已回退确定性折叠（${reason}${errorMessage !== undefined ? `：${errorMessage}` : ''}）`,
+      );
     },
   });
   const hub = new EventHub();
@@ -247,6 +258,12 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     dataDir,
     env,
     timeoutSources: timeoutSources(),
+    onDiagnostic: (diagnostic) => {
+      logger.error(
+        `审查会话 ${diagnostic.sessionId} run ${diagnostic.runId} 终态持久化失败（${diagnostic.code}）：${diagnostic.message}`,
+        diagnostic.cause,
+      );
+    },
     clock: storage.database.clock,
   });
 

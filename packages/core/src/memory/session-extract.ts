@@ -2,6 +2,7 @@ import type { MemoryCandidate } from '@cra2/protocol';
 import type { ChatMessage, ChatModelPort } from '../llm/model.js';
 import { maskSecrets } from '../permissions/redact.js';
 import type { SessionRecord, MessageRecord } from '../session/types.js';
+import { withAbortTimeout } from '../util/abort.js';
 import type { MemoryService } from './service.js';
 
 /** System prompt for session-archive memory extraction (Design §9.3). */
@@ -202,8 +203,6 @@ export function createSessionMemoryExtractor(
         };
       }
       inFlight.add(sessionId);
-      let timedOut = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const messages = options.sessions.listMessages(sessionId);
         if (!messages.some(isVisibleMessage)) {
@@ -227,24 +226,22 @@ export function createSessionMemoryExtractor(
           { role: 'system', content: SESSION_MEMORY_EXTRACTION_SYSTEM_PROMPT },
           { role: 'user', content: transcript },
         ];
-        const controller = new AbortController();
-        timer = setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-        }, timeoutMs);
-        if (typeof (timer as { unref?: () => void }).unref === 'function') {
-          (timer as unknown as { unref: () => void }).unref();
-        }
         let content: string;
         try {
-          const response = await model.invoke(chatMessages, { signal: controller.signal });
+          // Hard timeout rejects even if the model port ignores the abort signal.
+          const response = await withAbortTimeout(
+            (signal) => model.invoke(chatMessages, { signal }),
+            {
+              timeoutMs,
+              timeoutMessage: `会话记忆提取模型调用超时（${String(timeoutMs)}ms）`,
+            },
+          );
           content = typeof response.content === 'string' ? response.content : '';
         } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
           const errorText = report(
             sessionId,
-            timedOut
-              ? `会话记忆提取模型调用超时（${String(timeoutMs)}ms）`
-              : `会话记忆提取模型调用失败：${error instanceof Error ? error.message : String(error)}`,
+            detail.includes('超时') ? detail : `会话记忆提取模型调用失败：${detail}`,
             error,
           );
           return {
@@ -254,9 +251,6 @@ export function createSessionMemoryExtractor(
             rejected: 0,
             error: errorText,
           };
-        } finally {
-          clearTimeout(timer);
-          timer = undefined;
         }
 
         let rawCandidates: unknown[];
@@ -328,9 +322,6 @@ export function createSessionMemoryExtractor(
           error: errorText,
         };
       } finally {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-        }
         inFlight.delete(sessionId);
       }
     },

@@ -499,23 +499,23 @@ H2 在 H1 侧的主要风险集中在 **P0-2（类型/契约命名）** 与 **P1
 
 **P0**
 - [x] P0-1 推送远端（2026-12-29 评审收尾已推送 `279a55b`；`origin/main == HEAD`；匿名访问 HTTP 200）
-- [ ] P0-2 CoreRuntimePort v1 契约对齐（导出类型别名 + Design §19.1/§5.2/§801 修正）
-- [ ] P0-3 Web 审查页留空 = 整个工作区（200 + e2e/单测）
-- [ ] P0-4 CLI 服务运行期间不触发启动恢复（测试）
-- [ ] P0-5 终态持久化静默 catch 可观察化（测试）
+- [x] P0-2 CoreRuntimePort v1 契约对齐（`285db40`：导出类型别名 + 契约测试 + Design §19.1/§5.2/§801 修正）
+- [x] P0-3 Web 审查页留空 = 整个工作区（`0b7d45d`：paths:['.'] + e2e 覆盖 kind=project）
+- [x] P0-4 CLI 服务运行期间不触发启动恢复（`55c34fb`：activeServer 共享 helper + recoverOnOpen 透传 + sessions/review 测试）
+- [x] P0-5 终态持久化静默 catch 可观察化（`78b0f46`：onDiagnostic + server logger + 测试）
 
 **P1**
-- [ ] P1-1 LLM 归档摘要接入（server/CLI 组合根 + 回退测试）
-- [ ] P1-2 会话归档记忆提取接入（受 `memory.enabled` 控制 + 测试）
-- [ ] P1-3 generic TaskRuntime 可用（context/storage 消费、workspace fail-fast、裁剪配对、storage 注入、契约测试/示例）
-- [ ] P1-4 凭证写前快照/artifacts 不原文落盘（测试 + 文档）
-- [ ] P1-5 Web 保存设置不遮蔽 `CRA2_EXEC_TIMEOUT`（回归测试）
-- [ ] P1-6 Web 记忆页默认展示项目记忆（测试）
-- [ ] P1-7 `apply_patch` 无锚点纯新增 hunk 拒绝（测试）
-- [ ] P1-8 文档交付完善（提交物指引、版本 1.0.0、本地引用清理）
+- [x] P1-1 LLM 归档摘要接入（`4d0ad3f`：createLlmSummarizer + server 按会话当前模型解析/CLI 接入 + 回退测试与文档）
+- [x] P1-2 会话归档记忆提取接入（`d5085da`：归档触发提取、memory_extracted_at 幂等、memory.enabled 控制、失败可观察 + 测试与文档）
+- [x] P1-3 generic TaskRuntime 可用（`13e4379`：context/storage 消费、workspace fail-fast、turn-safe 裁剪、CoreOptions storage 注入、契约测试/Design 示例）
+- [x] P1-4 凭证写前快照/artifacts 不原文落盘（`aefb532`：凭证快照不写备份且回滚拒绝 + 审查报告掩码 + 测试与文档）
+- [x] P1-5 Web 保存设置不遮蔽 `CRA2_EXEC_TIMEOUT`（`5960e87`：稀疏 diff 保存 + web/config 回归测试）
+- [x] P1-6 Web 记忆页默认展示项目记忆（`0864f82`：默认选首个工作区 + e2e 项目/用户记忆与切换验证）
+- [x] P1-7 `apply_patch` 无锚点纯新增 hunk 拒绝（`971b31e`：预校验拒绝 + @@/EOF 合法形态测试）
+- [x] P1-8 文档交付完善（`7c306ec`/`e284717`：提交物/演示/备份包指引、版本 1.0.0 含 /api/health、本地引用清理）
 
 **收尾**
-- [ ] 全量门禁绿（typecheck / lint / test / build / test:e2e / eval 9/9 / 离线安装）
+- [x] 全量门禁绿（typecheck / lint / test 502 passed / build / test:e2e 3 passed / eval 9/9 / 离线安装通过）
 - [ ] `docs/PROGRESS.md` 与 `docs/REVIEW.md` 已更新；commit 已推送；向用户输出总结与下一轮提示词
 
 ---
