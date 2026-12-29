@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { createTwoFilesPatch, FILE_HEADERS_ONLY } from 'diff';
 import type { ZodError } from 'zod';
 import type { ApprovalPreview, PlanItem, ToolResult } from '@cra2/protocol';
 import type {
@@ -179,16 +180,46 @@ function extractPathContext(
   };
 }
 
+const APPROVAL_PREVIEW_MAX_CHARS = 4000;
+
+/**
+ * Clamps a preview to the character budget while keeping part of the boundary
+ * line (and never splitting a surrogate pair) before the truncation marker.
+ */
+function clampApprovalPreview(text: string): string {
+  if (text.length <= APPROVAL_PREVIEW_MAX_CHARS) {
+    return text;
+  }
+  let cut = APPROVAL_PREVIEW_MAX_CHARS;
+  if (cut > 0 && cut < text.length) {
+    const code = text.charCodeAt(cut - 1);
+    const next = text.charCodeAt(cut);
+    // A high surrogate followed by a low surrogate is one code point; step
+    // back so the preview never ends with a lone surrogate.
+    if (code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      cut -= 1;
+    }
+  }
+  return `${text.slice(0, cut)}\n…[preview truncated]`;
+}
+
+/** Builds a standard unified diff (`---`/`+++` headers and `@@` hunks) with the diff library. */
+function buildUnifiedDiffPreview(filePath: string, before: string, after: string): string {
+  return createTwoFilesPatch(filePath, filePath, before, after, '', '', {
+    context: 3,
+    headerOptions: FILE_HEADERS_ONLY,
+  });
+}
+
 function buildApprovalPreview(tool: ToolDef<unknown>, rawArgs: unknown): ApprovalPreview | undefined {
   if (!isRecord(rawArgs)) {
     return undefined;
   }
-  const clamp = (text: string): string => (text.length > 4000 ? `${text.slice(0, 4000)}\n…[preview truncated]` : text);
   if (tool.name === 'write_file' && typeof rawArgs.path === 'string' && typeof rawArgs.content === 'string') {
-    const lines = rawArgs.content.split(/\r?\n/).slice(0, 80);
+    // Full-file write is previewed as a new-file unified diff (all lines added).
     return {
       kind: 'diff',
-      content: clamp(`--- ${rawArgs.path}\n+++ ${rawArgs.path}\n${lines.map((line) => `+${line}`).join('\n')}`),
+      content: clampApprovalPreview(buildUnifiedDiffPreview(rawArgs.path, '', rawArgs.content)),
     };
   }
   if (
@@ -197,15 +228,17 @@ function buildApprovalPreview(tool: ToolDef<unknown>, rawArgs: unknown): Approva
     typeof rawArgs.old_string === 'string' &&
     typeof rawArgs.new_string === 'string'
   ) {
-    const removed = rawArgs.old_string.split(/\r?\n/).slice(0, 40).map((line) => `-${line}`);
-    const added = rawArgs.new_string.split(/\r?\n/).slice(0, 40).map((line) => `+${line}`);
+    // The matched span is replaced verbatim; previewing the old/new span as a
+    // unified diff yields real context, removal and addition lines.
     return {
       kind: 'diff',
-      content: clamp(`--- ${rawArgs.path}\n+++ ${rawArgs.path}\n${[...removed, ...added].join('\n')}`),
+      content: clampApprovalPreview(
+        buildUnifiedDiffPreview(rawArgs.path, rawArgs.old_string, rawArgs.new_string),
+      ),
     };
   }
   if (tool.name === 'apply_patch' && typeof rawArgs.patch === 'string') {
-    return { kind: 'diff', content: clamp(rawArgs.patch) };
+    return { kind: 'diff', content: clampApprovalPreview(rawArgs.patch) };
   }
   return undefined;
 }
