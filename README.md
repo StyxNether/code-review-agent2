@@ -3,21 +3,24 @@
 基于 LLM 的本地 **Coding Agent + 代码审查助手**：在浏览器中与 Agent 多轮协作，阅读、搜索、创建、编辑工作区文件并运行命令验证；对单文件、多文件、目录或 stdin 给出分级代码审查结论。TypeScript 重做版，Web 为主、薄 CLI 为辅，本地单用户运行。
 
 > 设计文档见 [docs/Design.md](docs/Design.md)。
+>
+> **开发中**：M0 脚手架与协议基线已完成，M1–M6 待实现；下方“快速开始”与命令为 M6 完成后的目标形态。
 
 ## 功能
 
-- **编码会话**：流式对话；工具调用卡片；审批弹窗；计划（TODO）与状态栏；文件变更 diff 与回滚；会话历史/恢复/撤销
+- **编码会话**：流式对话；会话内模型切换（保留历史、重估预算）；工具调用卡片；审批弹窗；计划（TODO）与状态栏；文件变更 diff 与回滚；会话历史/恢复/撤销；帮助面板
 - **完整文件工具链**：`list_dir` / `glob` / `grep` / `read_file` / `write_file` / `edit_file` / `apply_patch` / `run_command` / `memory_search` / `remember` / `update_plan`
   - 覆盖任意文本型源码、脚本、配置以及 Markdown / JSON / JSONC / YAML / TOML / XML / CSV 等
   - 编码探测（UTF-8 BOM / UTF-16 / UTF-32 / GB18030 等回退），写入保留原编码、BOM 与换行风格
-  - 内容锚定的唯一匹配编辑与多文件补丁校验；失败给出可操作诊断；PDF/图片/二进制明确拒绝
+  - 内容锚定的唯一匹配编辑（v1 仅做长度保持的引号/破折号归一化与行尾空白 rstrip，映射回原偏移）与多文件补丁（内存全量预校验；日志化提交 + 逐文件原子写 + 失败尽力回滚与启动恢复）；失败给出可操作诊断；PDF/图片/二进制明确拒绝
   - 分页读取、双上限（行数 + 字节）、超长行截断、完整输出落盘
-- **权限与审批**：`ask`（变更前确认）/ `auto`（仅风险操作询问）/ `full`（完全访问）；`run_command` 风险分级、目的说明、服务端持久化审批、审计日志；工作区边界与硬拒绝
-- **上下文工程**：固定 system prompt 与工具定义、只追加历史、尾部状态栏/记忆注入、阈值触发压缩、前缀指纹、逐调用缓存命中统计（cached tokens）
-- **分层记忆**：项目 / 用户长期记忆（Markdown 索引 + 主题文件 + SQLite FTS5）；候选 → 校验 → 对齐 → 提交；来源与有效期；记忆仅作参考、不是指令
-- **代码审查**：单文件 / 多路径 / 目录 / stdin；`--json` 结构化 findings；Markdown 报告；分级退出码；Web 审查面板与导出
-- **模型配置**：多供应商 OpenAI 兼容（DeepSeek 默认；DeepSeek / Kimi / OpenAI / 阿里云百炼 / Z.ai / BigModel 预设 + 自定义）；思考挡位；key 明文或环境变量存储；连通自检；旧 `~/.cra` 配置导入
+- **权限与审批**：`ask`（变更前确认）/ `auto`（仅风险操作询问）/ `full`（抑制普通审批，仍受凭证/工作区外门禁与硬拒绝约束）；`run_command` 风险分级（构建/测试/项目脚本视为 medium，执行仓库代码需审批）、目的说明、服务端持久化审批、审计日志；工作区边界与硬拒绝
+- **上下文工程**：固定 system prompt 与工具定义、只追加历史、尾部状态栏/记忆注入（按字面持久化）、阈值触发压缩（context epoch 快照）、双前缀指纹、逐调用缓存命中统计（cached tokens）；达最大工具轮次时允许一次无工具收尾调用（唯一前缀例外）
+- **分层记忆**：项目 / 用户长期记忆以 SQLite + FTS5 为真源，Markdown 索引/主题文件为只读生成镜像；候选 → 校验 → 对齐 → 提交；用户纠正/偏好与会话摘要可自动提交，工具/文件来源候选隔离待确认；来源与有效期；记忆仅作参考、不是指令
+- **代码审查**：单文件 / 多路径 / 目录 / stdin；`--per-file`；默认静态审查（`--no-exec`），`--allow-exec` 开启命令执行（无交互审批一律拒绝）；内部统一 `ReviewResult` 渲染 `--json` 或 Markdown；分级退出码；Web 审查面板与导出
+- **模型配置**：多供应商 OpenAI 兼容（DeepSeek 默认；DeepSeek / Kimi / OpenAI / 阿里云百炼 / Z.ai / BigModel 8 预设 + 自定义）；思考挡位与模型级 temperature；key 明文或环境变量存储；连通自检；旧 `~/.cra` 配置导入；无配置首次启动 Web 引导；`cra2 uninstall`
 - **用量**：token 与缓存命中率统计（按调用/会话/模型）
+- **原版功能对照**：原 CLI 的 REPL 命令（`/help`、`/clear`、`/change model`、`/setting`、`/save`、`/load`、`/delete`、`/resume`、`/undo`、`/context`、`/export`、`/process`、`/confirm` 等）、首次向导与 `uninstall` 均映射到 Web/CLI，详见 [Design §2.4](docs/Design.md)
 
 ## 架构
 
@@ -25,13 +28,13 @@
 Browser (React 19 SPA, Vite)
    │ HTTP / SSE (same origin, token cookie)
    ▼
-Hono server (127.0.0.1)
-   ├─ SQLite (WAL) + 事件日志（按 seq 重放）
+Hono server (127.0.0.1) —— HTTP/SSE/静态/认证，编排调用 core 服务
    └─ @cra2/core —— LangChain.js createAgent + LangGraph.js
         tools / permissions / context / memory / review / usage
+          └─ 存储端口 + SQLite (WAL，注入 dataDir) + 事件日志（按 seq 重放）+ artifacts
 ```
 
-Monorepo：`packages/protocol` → `packages/core` → `packages/server` → `packages/cli`；`packages/web` 只依赖 protocol 与 HTTP/SSE。详细设计、工具规格、权限矩阵、记忆与上下文契约见 [docs/Design.md](docs/Design.md)。
+Monorepo：`packages/protocol` → `packages/core` → `packages/server` → `packages/cli`；`packages/web` 只依赖 protocol 与 HTTP/SSE。`packages/protocol` + `packages/core` 共同作为后续工作流项目的 vendoring 单元。详细设计、工具规格、权限矩阵、记忆与上下文契约见 [docs/Design.md](docs/Design.md)。
 
 ## 快速开始
 
@@ -43,59 +46,66 @@ pnpm build
 pnpm cra2            # 启动本地服务并打开浏览器（Web 为主）
 ```
 
-首次启动在 Web 设置页配置供应商与 key；或使用环境变量 `CRA2_DEEPSEEK_API_KEY`（Windows 新终端生效）。旧版配置可从 `~/.cra/models.json` 导入（设置页或 `cra2 config import`）。
+首次启动无配置时自动进入 **Web 引导向导**：选择预设供应商 → 粘贴 API key（掩码输入，选择明文或环境变量存储）→ 选择默认模型 → 可选连通测试 → 完成并开始使用。也可使用环境变量 `CRA2_DEEPSEEK_API_KEY`（Windows 新终端生效）；旧版配置可从 `~/.cra/models.json` 导入（设置页或 `cra2 config import`）。
 
 ## 使用方式
 
 ### Web
 
-- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff）；可查看变更、回滚、查看用量与缓存命中
-- **代码审查**：审查页输入路径或粘贴代码，或选择目录执行项目级审查；查看分级 findings 并导出 Markdown/JSON
-- **文件 / 记忆 / 设置**：文件浏览与只读查看；项目/用户记忆查看与编辑；供应商、模型、思考挡位、默认权限等
+- **首次引导**：无配置启动自动进入向导（预设、key 与存储方式、默认模型、可选连通测试），完成后进入会话
+- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；会话内可切换模型（保留历史并重估预算）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
+- **代码审查**：审查页输入路径或粘贴代码，或选择目录执行项目级审查；默认静态审查，可显式开启命令执行；查看分级 findings 并导出 Markdown/JSON（与 CLI 共用同一结构化结果）
+- **文件 / 记忆 / 设置**：文件浏览与只读查看；项目/用户记忆查看、编辑、隔离候选确认；供应商、模型、思考挡位、模型级 temperature、默认权限、上下文阈值、命令超时等
 
 ### CLI（薄封装）
 
 ```bash
-cra2                                   # 启动本地服务并打开浏览器
+cra2                                   # 启动本地服务并打开浏览器（无配置进入 Web 引导）
 cra2 serve [--port <n>] [--no-open]    # 仅启动服务
-cra2 review a.py                       # 非交互审查单文件
-cra2 review a.py b.py src/ -o report.md
+cra2 review a.py                       # 非交互静态审查单文件
+cra2 review a.py b.py src/ --per-file -o report.md
+cra2 review a.py --allow-exec --permission auto   # 开启命令执行：auto 仅自动放行低风险命令
 cat a.py | cra2 review - --json        # JSON 输出（严重问题退出码 1）
 cra2 config test                       # 供应商连通性自检
 cra2 config import                     # 导入旧 ~/.cra/models.json
 cra2 sessions list                     # 会话列表
 cra2 eval                              # 运行评测（fixture / 用量与缓存报告）
+cra2 uninstall                         # 分级确认卸载（只清数据目录/artifacts/已登记环境变量）
 ```
 
-`cra2 review` 退出码：`0` 完成；`1` 仅 `--json` 模式且存在【严重】问题；`2` 运行错误。
+`cra2 review`：默认静态审查（等价 `--no-exec`）；`--allow-exec` 开启 `run_command`；`--permission ask|auto|full` 在无交互环境下任何需审批动作一律拒绝并附原因（不阻塞）；路径根为单目录/多路径公共父目录/单文件父目录/stdin 的 cwd，越界与数据目录/凭证策略仍生效；无配置时打印引导并退出 2。退出码：`0` 完成；`1` 仅 `--json` 模式且存在【严重】问题；`2` 运行错误。
 
 ## 工具与权限
 
 | 工具 | 说明 |
 |------|------|
-| `list_dir` / `glob` / `grep` | 目录树、路径匹配、ripgrep 内容搜索（遵守 `.gitignore`） |
+| `list_dir` / `glob` / `grep` | 目录树（`respect_gitignore?=true`）、路径匹配、ripgrep 内容搜索（遵守 `.gitignore`） |
 | `read_file` | 带行号分页读取（双上限、超长行截断、二进制拒绝） |
-| `write_file` | 新建/覆盖文件（原子写、保留编码/BOM/EOL、写前需读） |
-| `edit_file` | 内容锚定唯一替换（保守归一化阶梯；0/多匹配结构化诊断；`replace_all`） |
-| `apply_patch` | 多文件补丁（Add/Update/Delete/Move；全部预校验、全成全败） |
-| `run_command` | 非交互命令（`purpose` 必填；shell 自动探测；风险审批；超时强杀进程树；输出截断+落盘；环境净化） |
-| `memory_search` / `remember` | 检索长期记忆 / 写入候选记忆（经校验/脱敏/对齐后提交） |
+| `write_file` | 新建/覆盖文件（`overwrite?=false`；原子写、写前快照、保留编码/BOM/EOL、写前需读） |
+| `edit_file` | 内容锚定唯一替换（原样精确；v1 归一化仅长度保持的引号/破折号替换与行尾空白 rstrip，不做 NFKC，显式行映射回原 span；0/多匹配结构化诊断；`replace_all`） |
+| `apply_patch` | 多文件补丁（Add/Update/Delete/Move、`@@` 上下文、`*** End of File`；内存预校验全成全败；日志化提交 + 逐文件原子写 + 失败尽力回滚/启动恢复，结果报告 committed/rolledBack/failed 与恢复日志路径） |
+| `run_command` | 非交互命令（`purpose` 必填；shell 自动探测；风险审批；超时优先级 `timeout_ms` > `settings.command.timeoutMs` > `CRA2_EXEC_TIMEOUT`×1000 > 120000ms；进程树强杀；输出截断+落盘；环境净化） |
+| `memory_search` / `remember` | 检索长期记忆（仅 active 非隔离）/ 写入候选记忆（`evidence` 必填、`key?`、`importance?`、`ttl?`；工具来源默认隔离待确认） |
 | `update_plan` | 维护任务计划（显示在状态栏与 UI） |
 
-权限模式（会话级）：`ask`（写文件与命令逐次审批）、`auto`（工作区内写自动；命令仅风险操作审批）、`full`（不弹审批，硬拒绝仍生效）。凭证类路径与工作区外访问默认需审批。
+权限模式（会话级）：`ask`（写文件与命令逐次审批）、`auto`（工作区内写自动；命令仅风险操作审批——构建/测试/lint/项目脚本视为 medium 需审批，low 仅只读/版本/帮助命令）、`full`（抑制普通审批；凭证类读取、工作区外访问仍需显式允许规则，硬拒绝始终生效）。凭证读取经审批后仅内存中供模型推理，持久化事件/数据库/预览/diff/artifacts 一律掩码脱敏。非沙箱：路径与风险规则约束工具参数与尽力命令解析，不约束 shell 任意副作用。
 
 ## 配置
 
 - 数据目录：`CRA2_HOME` 或 `~/.cra2/`
-- `models.json`：供应商、base_url、key（可选）、模型清单（可含思考挡位）；`settings.json`：权限默认、上下文阈值、命令超时等
-- 环境变量：`CRA2_<PROVIDER>_API_KEY`、`CRA2_MODEL`、`CRA2_BASE_URL`、`CRA2_HOME`、`CRA2_EXEC_TIMEOUT`、`CRA2_MAX_CONTEXT_TOKENS` 等；兼容回退旧 `CRA_*` 仅用于导入/过渡
-- API key 只存在于用户侧配置/环境变量与进程内存；仓库内任何文件不得出现真实密钥
+- `models.json`：供应商、base_url、key（可选）、模型清单（可含思考挡位与模型级 `temperature?`）；`settings.json`：**用户配置唯一真源**（权限默认、上下文阈值、命令超时等；读写均校验，无 SQLite settings 表）
+- 环境变量：`CRA2_<PROVIDER>_API_KEY`、`CRA2_MODEL`、`CRA2_BASE_URL`、`CRA2_HOME`、`CRA2_EXEC_TIMEOUT`（单位秒）、`CRA2_MAX_CONTEXT_TOKENS` 等；兼容回退旧 `CRA_*` 仅用于导入/过渡；命令超时优先级 `timeout_ms` > `settings.command.timeoutMs` > `CRA2_EXEC_TIMEOUT×1000` > 120000ms
+- API key 只存在于用户侧配置/环境变量（`env-vars.json` 仅登记变量名）与进程内存；仓库内任何文件不得出现真实密钥；配置 API 永不回传明文（仅掩码）
+- 首次配置：无配置启动进入 Web 引导；旧 `~/.cra/models.json` 可用 `cra2 config import` 只读导入
 
 ## 限制
 
-- 命令执行在本机用户权限下运行，**非沙箱**；权限模式、风险规则与审批是纵深防御而非强隔离；审查/编码不可信代码时请使用 `ask` 模式或禁用执行
+- 命令执行在本机用户权限下运行，**非沙箱**；权限模式、风险规则、硬拒绝与工作区检查只约束工具参数与尽力命令解析，不约束任意 shell 展开/副作用，仅提供纵深防御而非强隔离；`full` 仍受凭证类读取与工作区外门禁约束；审查/编码不可信代码时请使用 `ask` 模式或禁用执行
+- 凭证文件经审批读取后可在内存中返回模型，但持久化事件/数据库/预览/diff/artifacts 一律掩码；模型回复中的转述仍可能进入会话
+- `apply_patch` 提交不是跨文件原子事务：内存预校验全成全败，提交中途失败仅能尽力回滚并依赖启动恢复日志
 - 不支持 PDF、图片、音视频、二进制内容；不支持向量嵌入检索（预留接口）；不做 LSP/符号级索引
-- 上下文压缩有损（原始轨迹保留在数据库）；本地服务仅绑定 127.0.0.1
+- 上下文压缩有损（新 epoch 摘要 ≤4000 tokens，原始轨迹与旧 epoch 行保留在数据库）；本地服务仅绑定 127.0.0.1
+- `cra2 review` 默认静态审查，`--allow-exec` 在无交互环境下弱于 Web 交互审查（需审批动作一律拒绝）
 - 审查意见由大模型生成，仅供参考，不能替代人工评审
 
 ## 开发
@@ -108,14 +118,14 @@ pnpm -r test
 pnpm -r build
 ```
 
-测试内禁止真实网络调用（LLM 一律 mock）。`AGENTS.md` 与 `docs/PROGRESS.md` 为本地维护的开发辅助文档，不随仓库分发。
+测试内禁止真实网络调用（LLM 一律 mock）。pnpm 11 需在根配置 `onlyBuiltDependencies` 允许 `better-sqlite3`、`@vscode/ripgrep` 等原生依赖构建（否则二进制不可用）。`AGENTS.md` 与 `docs/PROGRESS.md` 为本地维护的开发辅助文档，不随仓库分发。
 
 ## 路线图
 
-- [ ] M0 脚手架与协议基线
+- [x] M0 脚手架与协议基线
 - [ ] M1 配置与 LLM
-- [ ] M2 工具引擎与权限
-- [ ] M3 上下文与记忆
+- [ ] M2 工具引擎与权限（含 SQLite 基础层）
+- [ ] M3 上下文与记忆（含会话存储）
 - [ ] M4 Agent 运行时与审查
 - [ ] M5 服务端与 Web
-- [ ] M6 CLI、评测与收尾
+- [ ] M6 CLI、评测与收尾（含引导/卸载）

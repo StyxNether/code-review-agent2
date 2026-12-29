@@ -46,8 +46,9 @@ describe('permission schemas', () => {
     expect(resolved.decision?.allow).toBe(true);
   });
 
-  it('rejects approvals with low risk or invalid status/decision', () => {
-    expect(ApprovalSchema.safeParse({ ...approval, risk: { level: 'low', reasons: [] } }).success).toBe(false);
+  it('accepts low-risk approvals and rejects invalid risk/status/decision', () => {
+    expect(ApprovalSchema.safeParse({ ...approval, risk: { level: 'low', reasons: ['普通写操作确认'] } }).success).toBe(true);
+    expect(ApprovalSchema.safeParse({ ...approval, risk: { level: 'high', reasons: [] } }).success).toBe(false);
     expect(ApprovalSchema.safeParse({ ...approval, status: 'unknown' }).success).toBe(false);
     expect(ApprovalSchema.safeParse({ ...approval, timeoutMs: 0 }).success).toBe(false);
     expect(
