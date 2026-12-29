@@ -1,3 +1,4 @@
+import type { PermissionMode } from '@cra2/protocol';
 import type { ContextManager } from '../context/manager.js';
 import type { SessionMemoryExtractorPort } from '../memory/session-extract.js';
 import { createReviewStore, type ReviewStore } from '../review/store.js';
@@ -10,6 +11,7 @@ import type {
   CreateSessionInput,
   EventRecord,
   ModelSwitchResult,
+  PermissionModeSwitchResult,
   SessionExportData,
   SessionRecord,
   UndoResult,
@@ -40,6 +42,15 @@ export interface SessionService {
     sessionId: string,
     options: { modelRef: string; maxContextTokens?: number },
   ): Promise<ModelSwitchResult>;
+  /**
+   * Persists a permission mode change and its durable `permission.mode_changed`
+   * audit event in one write transaction (Design §7.1).
+   */
+  switchPermissionMode(
+    sessionId: string,
+    permissionMode: PermissionMode,
+    options?: { changedBy?: string },
+  ): Promise<PermissionModeSwitchResult | undefined>;
   undoLastTurn(
     sessionId: string,
     options?: { restoreFiles?: boolean },
@@ -164,6 +175,26 @@ export function createSessionService(options: SessionServiceOptions): SessionSer
         needsCompaction,
         ...(result.event !== undefined ? { event: result.event } : {}),
       };
+    },
+
+    async switchPermissionMode(sessionId, permissionMode, switchOptions = {}) {
+      const changedBy = switchOptions.changedBy ?? 'user';
+      return database.writeTransaction(async () => {
+        const session = sessions.getSession(sessionId);
+        if (session === undefined) {
+          return undefined;
+        }
+        const from = session.permissionMode;
+        if (from === permissionMode) {
+          return { session, from, to: permissionMode };
+        }
+        const updated = (await sessions.updateSession(sessionId, { permissionMode })) ?? session;
+        await sessions.appendEvent(sessionId, {
+          type: 'permission.mode_changed',
+          data: { from, to: permissionMode, changedBy },
+        });
+        return { session: updated, from, to: permissionMode };
+      });
     },
 
     async undoLastTurn(sessionId, undoOptions = {}) {

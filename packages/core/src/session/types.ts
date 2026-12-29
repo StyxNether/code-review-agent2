@@ -219,6 +219,12 @@ export interface ModelSwitchResult {
   event?: EventRecord;
 }
 
+export interface PermissionModeSwitchResult {
+  session: SessionRecord;
+  from: PermissionMode;
+  to: PermissionMode;
+}
+
 export interface SessionExportFinding {
   file?: string;
   severity?: string;
