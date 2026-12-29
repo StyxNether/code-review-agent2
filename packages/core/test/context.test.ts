@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  ARCHIVE_SUMMARY_SYSTEM_PROMPT,
   buildRequest,
   canonicalizeTools,
   compactHistory,
   createContextManager,
+  createLlmSummarizer,
   createStorage,
   deterministicFoldSummary,
   estimateTokens,
   fingerprint,
+  generateSummary,
   isContextOverflowError,
   LLMError,
   renderAgentStatus,
@@ -19,8 +22,9 @@ import {
   withOverflowCompaction,
   ContextError,
   type ContextToolDefinition,
+  type MessageRecord,
 } from '../src/index.js';
-import { makeTempDir } from './helpers.js';
+import { makeTempDir, ScriptedChatModel } from './helpers.js';
 
 function makeClock(start = '2026-12-29T10:00:00.000Z'): { clock: () => Date; advance: (ms: number) => void } {
   let current = Date.parse(start);
@@ -522,6 +526,137 @@ describe('context manager: compaction and epochs', () => {
 
       const events = storage.sessions.listEvents(session.id).filter((e) => e.type === 'context.compacted');
       expect(events.map((e) => (e.data as { epoch: number }).epoch)).toEqual([1, 2]);
+    } finally {
+      storage.close();
+    }
+  });
+
+  it('creates LLM archive summaries with the structured prompt and falls back on errors/empty/timeout', async () => {
+    const messages: MessageRecord[] = [
+      {
+        id: 'm1',
+        sessionId: 's1',
+        seq: 1,
+        role: 'user',
+        kind: 'user',
+        content: '请修复 src/a.ts 的除零问题',
+        internal: false,
+        epoch: 0,
+        createdAt: '2026-12-29T00:00:00.000Z',
+      },
+      {
+        id: 'm2',
+        sessionId: 's1',
+        seq: 2,
+        role: 'assistant',
+        kind: 'assistant',
+        content: '已定位 src/a.ts 第 12 行，决定先补测试',
+        internal: false,
+        epoch: 0,
+        createdAt: '2026-12-29T00:00:01.000Z',
+      },
+    ];
+    const model = new ScriptedChatModel([{ content: '目标：修复除零；决策：先补测试' }]);
+    const summarizer = createLlmSummarizer({ model });
+    const generated = await generateSummary({
+      sessionId: 's1',
+      messages,
+      previousSummary: '既有摘要内容',
+      maxTokens: 4000,
+      summarizer,
+    });
+    expect(generated.usedFallback).toBe(false);
+    expect(generated.fallbackReason).toBeUndefined();
+    expect(generated.text).toBe('目标：修复除零；决策：先补测试');
+    expect(model.calls).toHaveLength(1);
+    const sent = model.calls[0];
+    expect(sent?.messages[0]?.role).toBe('system');
+    expect(sent?.messages[0]?.content).toBe(
+      ARCHIVE_SUMMARY_SYSTEM_PROMPT.replace('{{MAX_TOKENS}}', '4000'),
+    );
+    for (const section of ['目标', '约束', '决策', '已完成', '未决', '失败与原因', '文件路径', '记忆 id']) {
+      expect(sent?.messages[0]?.content).toContain(section);
+    }
+    expect(sent?.messages[1]?.content).toContain('既有摘要内容');
+    expect(sent?.messages[1]?.content).toContain('请修复 src/a.ts 的除零问题');
+    expect(sent?.messages[1]?.content).toContain('决定先补测试');
+    expect(sent?.options?.tools).toBeUndefined();
+
+    const empty = await generateSummary({
+      sessionId: 's1',
+      messages,
+      maxTokens: 4000,
+      summarizer: createLlmSummarizer({ model: new ScriptedChatModel([{ content: '   ' }]) }),
+    });
+    expect(empty.usedFallback).toBe(true);
+    expect(empty.fallbackReason).toBe('empty_output');
+    expect(empty.text).toContain('上下文摘要（确定性折叠）');
+
+    const failed = await generateSummary({
+      sessionId: 's1',
+      messages,
+      maxTokens: 4000,
+      summarizer: createLlmSummarizer({
+        model: new ScriptedChatModel([{ error: new Error('llm down') }]),
+      }),
+    });
+    expect(failed.usedFallback).toBe(true);
+    expect(failed.fallbackReason).toBe('summarizer_error');
+
+    const slow = createLlmSummarizer({
+      model: new ScriptedChatModel([{ content: '迟到的摘要', delayMs: 500 }]),
+      timeoutMs: 20,
+    });
+    const timedOut = await generateSummary({ sessionId: 's1', messages, maxTokens: 4000, summarizer: slow });
+    expect(timedOut.usedFallback).toBe(true);
+    expect(timedOut.fallbackReason).toBe('summarizer_error');
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      summarizer.summarize({
+        sessionId: 's1',
+        messages,
+        maxTokens: 4000,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow('已取消');
+  });
+
+  it('wires the LLM summarizer into compaction and reports fallback diagnostics', async () => {
+    const { storage } = makeManager(makeTempDir('ctx-llm-summary'));
+    try {
+      const fallbacks: Array<{ sessionId: string; reason: string }> = [];
+      const model = new ScriptedChatModel([
+        { content: 'LLM 归档摘要：目标/约束/决策' },
+        { error: new Error('summarizer down') },
+      ]);
+      const manager = createContextManager({
+        database: storage.database,
+        sessions: storage.sessions,
+        summarizer: createLlmSummarizer({ model }),
+        onSummaryFallback: (info) => fallbacks.push(info),
+      });
+      const session = await storage.sessions.createSession({ modelRef: 'P/m' });
+      await manager.prepareCall(session.id, { systemPrompt: 'sys', tools });
+      await seedTurns(storage, session.id, 3);
+      const first = await manager.compact(session.id);
+      expect(first.usedFallbackSummary).toBe(false);
+      expect(first.epoch).toBe(1);
+      expect(first.summaryMessage.kind).toBe('internal_summary');
+      expect(first.summaryMessage.epoch).toBe(1);
+      expect(first.summaryMessage.content).toBe('LLM 归档摘要：目标/约束/决策');
+      expect(model.calls).toHaveLength(1);
+      expect(model.calls[0]?.messages[0]?.content).toContain('归档摘要器');
+      expect(model.calls[0]?.messages[1]?.content).toContain('turn-1 user message');
+      expect(fallbacks).toEqual([]);
+
+      await seedTurns(storage, session.id, 3, 4);
+      const second = await manager.compact(session.id);
+      expect(second.usedFallbackSummary).toBe(true);
+      expect(second.epoch).toBe(2);
+      expect(second.summaryMessage.content).toContain('上下文摘要（确定性折叠）');
+      expect(fallbacks).toEqual([{ sessionId: session.id, reason: 'summarizer_error' }]);
     } finally {
       storage.close();
     }

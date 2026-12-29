@@ -18,7 +18,7 @@ import {
   type RequestBundle,
 } from './builder.js';
 import { ContextError } from './errors.js';
-import { generateSummary, type ContextSummarizer } from './summary.js';
+import { generateSummary, type ContextSummarizer, type SummaryFallbackReason } from './summary.js';
 
 export interface ContextManagerOptions {
   database: StorageDatabase;
@@ -30,6 +30,8 @@ export interface ContextManagerOptions {
   /** Hard cap for generated summaries in tokens (default 4000). */
   summaryMaxTokens?: number;
   summarizer?: ContextSummarizer;
+  /** Notified when compaction falls back to deterministic folding (observability). */
+  onSummaryFallback?: (info: { sessionId: string; reason: SummaryFallbackReason }) => void;
   /** Optional live notification for emitted durable events. */
   onEvent?: (event: EventRecord) => void;
 }
@@ -73,8 +75,14 @@ export interface ContextManager {
     sessionId: string,
     options?: { usage?: { inputTokens: number; outputTokens: number }; maxContextTokens?: number },
   ): boolean;
-  compact(sessionId: string, options?: { summarizer?: ContextSummarizer; aggressive?: boolean }): Promise<CompactionResult>;
-  compactForOverflow(sessionId: string, options?: { summarizer?: ContextSummarizer }): Promise<CompactionResult>;
+  compact(
+    sessionId: string,
+    options?: { summarizer?: ContextSummarizer; aggressive?: boolean; signal?: AbortSignal },
+  ): Promise<CompactionResult>;
+  compactForOverflow(
+    sessionId: string,
+    options?: { summarizer?: ContextSummarizer; signal?: AbortSignal },
+  ): Promise<CompactionResult>;
   recordUndoPrefixChange(sessionId: string): Promise<{ prefixChanged: boolean; event?: EventRecord; epoch: number }>;
   /** Replace the live notification callback for emitted durable events. */
   setEventSink(listener?: (event: EventRecord) => void): void;
@@ -520,7 +528,14 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
           : options.summarizer !== undefined
             ? { summarizer: options.summarizer }
             : {}),
+        ...(compactOptions.signal !== undefined ? { signal: compactOptions.signal } : {}),
       });
+      if (summaryResult.usedFallback) {
+        options.onSummaryFallback?.({
+          sessionId,
+          reason: summaryResult.fallbackReason ?? 'no_summarizer',
+        });
+      }
 
       const staticInfo = storedStaticInfo(session);
       const tokensBefore = estimateRequestTokens(
@@ -649,6 +664,7 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
       return manager.compact(sessionId, {
         aggressive: true,
         ...(compactOptions.summarizer !== undefined ? { summarizer: compactOptions.summarizer } : {}),
+        ...(compactOptions.signal !== undefined ? { signal: compactOptions.signal } : {}),
       });
     },
 

@@ -421,7 +421,7 @@ interface Approval {
 - 状态栏由代码维护（非 LLM 自报）：计划来自 `update_plan`；工具计数由运行时递增；预算/轮次来自 middleware；git 状态在每轮开始/文件改动后采样（可节流）；每次状态变化时追加一条新的 `<agent_status>`（小尺寸，~150–300 tokens，`kind=internal_status`）。若状态消息累计超过阈值或压缩时，旧状态可被归档摘要替代（但不删除原行）。
 - 记忆召回：会话开始时注入 pinned 项目/用户记忆摘要（确定性选择，硬上限 ≤1.5k tokens，见 §9.4，`kind=internal_memory`）；每轮用户消息后按查询检索相关记忆并追加 `<memory_context>`（`kind=internal_memory`）；同一轮工具循环中不重复注入（除非显式 `memory_search`）；不修改历史中的旧记忆块。
 - **Context epoch 与压缩**：每个会话的上下文 epoch 从 `0` 开始，每次压缩 `+1`。token 预算默认 `CRA2_MAX_CONTEXT_TOKENS=100000`（以最近响应真实 usage 为准，估算作辅助）。当上次 input+output 达到 80% 阈值时，在下一次调用前触发一次压缩：
-  1. 生成归档式摘要（覆盖旧轮次：目标/约束/决策/已完成/未决/失败与原因/文件路径/记忆 id；由 LLM 生成，失败则确定性折叠保护）；**摘要 token 上限 4000**（超出截断并标注）；
+  1. 生成归档式摘要（覆盖旧轮次：目标/约束/决策/已完成/未决/失败与原因/文件路径/记忆 id）：core 的 `createLlmSummarizer` 以 `ChatModelPort` 做一次无工具调用（超时/取消可中止）；server 组合根按**会话当前模型**解析（模型切换后下一次压缩生效），CLI `review` 组合根传入本次审查模型；模型不可用/异常/空输出时回退确定性折叠并记录 `onSummaryFallback` 诊断（不静默）。**摘要 token 上限 4000**（超出截断并标注）；
   2. 新 epoch 历史 = 摘要消息（放在 system 后作为内部 user 消息，`kind=internal_summary`，`epoch=prev+1`，`covers_seq` 记录被摘要的旧 epoch seq 范围）+ 保留最近 2 个完整 turn + 仍有效的状态栏；**不编辑/不删除旧 epoch 行**，仅追加新 epoch 消息并写 `context_snapshots` 行；
   3. 记录 `context.compacted` 事件（`epoch`、`coversSeq {from,to}`、压缩前后 token 估算 `tokensBefore`/`tokensAfter`、`summaryTokens`）；接受一次缓存重建，不频繁触发（最小间隔一轮/一次完成）。
 - **重建仅用已存字节**：会话恢复/上下文重建只读取 `messages`/`context_snapshots` 中已持久化的字节与元数据，不重新调用摘要/记忆/状态生成器，不重排旧消息；压缩产生的新消息同样先落库再用于后续请求。

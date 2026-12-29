@@ -4,6 +4,7 @@ import {
   ConfigError,
   createContextManager,
   createCore,
+  createLlmSummarizer,
   createReviewRunner,
   createSessionAgent,
   createSessionService,
@@ -94,6 +95,17 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     sessions: storage.sessions,
     maxContextTokens: budget,
     compactionThreshold: settings.compaction.threshold,
+    // Resolve the model per session at compaction time so session model
+    // switches apply to the next archive summary.
+    summarizer: createLlmSummarizer({
+      model: ({ sessionId }) => {
+        const session = storage.sessions.getSession(sessionId);
+        return session === undefined ? undefined : llmForSession(session);
+      },
+    }),
+    onSummaryFallback: ({ sessionId, reason }) => {
+      logger.error(`会话 ${sessionId} 上下文压缩摘要不可用，已回退确定性折叠（${reason}）`);
+    },
   });
   const sessionService = createSessionService({
     database: storage.database,

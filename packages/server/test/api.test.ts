@@ -755,6 +755,126 @@ describe('memory and usage endpoints', () => {
   });
 });
 
+describe('context compaction summarizer wiring', () => {
+  async function waitForRuns(server: ServerApp, sessionId: string, expected: number): Promise<void> {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const detail = await jsonOf<{ runs: Array<{ status: string }> }>(
+        await api(server, `/api/sessions/${sessionId}`),
+      );
+      if (detail.runs.length >= expected && detail.runs.every((run) => run.status !== 'running')) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error('run did not finish in time');
+  }
+
+  it('uses the session current model for LLM archive summaries and follows model switches', async () => {
+    const primary = new ScriptedServerModel([
+      { kind: 'text', text: '第一轮回答', usage: { inputTokens: 100, outputTokens: 20 } },
+      { kind: 'text', text: '第二轮回答', usage: { inputTokens: 100, outputTokens: 20 } },
+      { kind: 'text', text: '第三轮回答', usage: { inputTokens: 100, outputTokens: 20 } },
+      { kind: 'text', text: '第四轮回答', usage: { inputTokens: 15000, outputTokens: 1000 } },
+      { kind: 'text', text: 'PRIMARY 归档摘要', usage: { inputTokens: 30, outputTokens: 10 } },
+      { kind: 'text', text: '第五轮回答', usage: { inputTokens: 10, outputTokens: 5 } },
+    ]);
+    const switched = new ScriptedServerModel([
+      { kind: 'text', text: '第六轮回答', usage: { inputTokens: 15000, outputTokens: 1000 } },
+      { kind: 'text', text: 'SWITCHED 归档摘要', usage: { inputTokens: 30, outputTokens: 10 } },
+      { kind: 'text', text: '第七轮回答', usage: { inputTokens: 10, outputTokens: 5 } },
+    ]);
+    const t = await createTestServer({
+      extraOptions: {
+        maxContextTokens: 20_000,
+        llm: (session) => (session.modelRef === 'Test/switched' ? switched : primary),
+      },
+    });
+    try {
+      const { sessionId } = await createWorkspaceAndSession(t.server, t.workspaceDir, {
+        permissionMode: 'auto',
+        modelRef: 'Test/primary',
+      });
+      const send = (text: string, clientMessageId: string): Promise<Response> =>
+        api(t.server, `/api/sessions/${sessionId}/messages`, {
+          method: 'POST',
+          json: { text, clientMessageId },
+        });
+      const questions = ['第一轮问题', '第二轮问题', '第三轮问题', '第四轮问题'];
+      for (let index = 0; index < questions.length; index += 1) {
+        expect((await send(questions[index] ?? '', `sum-${String(index + 1)}`)).status).toBe(202);
+        await waitForRuns(t.server, sessionId, index + 1);
+      }
+      // Turn 5 starts with prior usage above the 80% threshold -> compaction.
+      expect((await send('第五轮问题', 'sum-5')).status).toBe(202);
+      await waitForRuns(t.server, sessionId, 5);
+      expect(primary.calls).toHaveLength(6);
+      const primarySummaryCall = primary.calls[4];
+      expect(primarySummaryCall?.[0]?.role).toBe('system');
+      expect(primarySummaryCall?.[0]?.content).toContain('归档摘要器');
+      expect(primarySummaryCall?.[1]?.content).toContain('第一轮问题');
+      expect(primarySummaryCall?.[1]?.content).toContain('第二轮问题');
+      expect(primary.toolSets[4]).toBeUndefined();
+
+      const detailAfterFirst = await jsonOf<{
+        messages: Array<{ kind: string; content: string; epoch: number }>;
+      }>(await api(t.server, `/api/sessions/${sessionId}`));
+      expect(
+        detailAfterFirst.messages.some(
+          (message) =>
+            message.kind === 'internal_summary' &&
+            message.content === 'PRIMARY 归档摘要' &&
+            message.epoch === 1,
+        ),
+      ).toBe(true);
+      const eventsAfterFirst = await jsonOf<{
+        events: Array<{ type: string; data: Record<string, unknown> }>;
+      }>(await api(t.server, `/api/sessions/${sessionId}/events?after=0`));
+      expect(
+        eventsAfterFirst.events.some(
+          (event) => event.type === 'context.compacted' && event.data.epoch === 1,
+        ),
+      ).toBe(true);
+
+      const switchedResponse = await api(t.server, `/api/sessions/${sessionId}`, {
+        method: 'PATCH',
+        json: { modelRef: 'Test/switched' },
+      });
+      expect(switchedResponse.status).toBe(200);
+      expect((await send('第六轮问题', 'sum-6')).status).toBe(202);
+      await waitForRuns(t.server, sessionId, 6);
+      expect((await send('第七轮问题', 'sum-7')).status).toBe(202);
+      await waitForRuns(t.server, sessionId, 7);
+      expect(switched.calls.length).toBe(3);
+      expect(switched.calls[1]?.[0]?.content).toContain('归档摘要器');
+      expect(switched.calls[1]?.[1]?.content).toContain('既有摘要');
+      expect(switched.calls[1]?.[1]?.content).toContain('PRIMARY 归档摘要');
+      expect(primary.calls).toHaveLength(6);
+
+      const detailAfterSecond = await jsonOf<{
+        messages: Array<{ kind: string; content: string; epoch: number }>;
+      }>(await api(t.server, `/api/sessions/${sessionId}`));
+      expect(
+        detailAfterSecond.messages.some(
+          (message) =>
+            message.kind === 'internal_summary' &&
+            message.content === 'SWITCHED 归档摘要' &&
+            message.epoch === 2,
+        ),
+      ).toBe(true);
+      const eventsAfterSecond = await jsonOf<{
+        events: Array<{ type: string; data: Record<string, unknown> }>;
+      }>(await api(t.server, `/api/sessions/${sessionId}/events?after=0`));
+      expect(
+        eventsAfterSecond.events
+          .filter((event) => event.type === 'context.compacted')
+          .map((event) => event.data.epoch),
+      ).toEqual([1, 2]);
+    } finally {
+      await t.cleanup();
+    }
+  });
+});
+
 describe('reviews endpoints', () => {
   it('runs a review against a workspace, persists it, and renders md/json from the same result', async () => {
     const reviewJson = JSON.stringify({

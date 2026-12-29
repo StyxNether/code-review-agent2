@@ -709,7 +709,7 @@ export function createSessionAgent(options: SessionAgentOptions): SessionAgent {
             const compactSafely = async (): Promise<void> => {
               for (let attempt = 0; attempt < 2; attempt += 1) {
                 try {
-                  await context.compact(sessionId);
+                  await context.compact(sessionId, { signal: runController.signal });
                   return;
                 } catch (error) {
                   if (
@@ -768,7 +768,7 @@ export function createSessionAgent(options: SessionAgentOptions): SessionAgent {
           },
 
           async onOverflowRetry() {
-            await context.compactForOverflow(sessionId);
+            await context.compactForOverflow(sessionId, { signal: runController.signal });
           },
 
           async onModelResponse(responseArgs) {

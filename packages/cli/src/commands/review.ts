@@ -4,6 +4,7 @@ import {
   ConfigError,
   createContextManager,
   createCore,
+  createLlmSummarizer,
   createReviewRunner,
   ReviewError,
   type EnvInput,
@@ -140,11 +141,16 @@ export async function runReview(
     const settingsResult = core.config.readSettings();
     warnInvalidSettings(io, settingsResult);
     const settings = settingsResult.settings;
+    const llm = deps.createModel !== undefined ? deps.createModel(resolved) : core.llm.createModel(resolved);
     const context = createContextManager({
       database: storage.database,
       sessions: storage.sessions,
       maxContextTokens: core.config.getMaxContextTokens(),
       compactionThreshold: settings.compaction.threshold,
+      summarizer: createLlmSummarizer({ model: llm }),
+      onSummaryFallback: ({ reason }) => {
+        io.stderr(`警告：上下文压缩摘要回退到确定性折叠（${reason}）\n`);
+      },
     });
     const memory = settings.memory.enabled
       ? core.memory.createService({
@@ -152,7 +158,6 @@ export async function runReview(
           ...(deps.clock !== undefined ? { clock: deps.clock } : {}),
         })
       : undefined;
-    const llm = deps.createModel !== undefined ? deps.createModel(resolved) : core.llm.createModel(resolved);
     const timeoutSources: { settingsTimeoutMs?: number; execTimeoutSeconds?: number } = {};
     const settingsTimeoutMs = core.config.getExplicitCommandTimeoutMs();
     if (settingsTimeoutMs !== undefined) {
