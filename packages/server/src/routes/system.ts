@@ -66,7 +66,7 @@ function mapFileToolError(content: string): ApiError {
 /** Health, auth, bootstrap, config, onboarding, workspaces, files and usage. */
 export function registerSystemRoutes(app: Hono, ctx: ServerContext): void {
   app.get('/api/health', (c: Context) => {
-    return c.json({ ok: true, name: 'code-review-agent2', version: '0.0.0' });
+    return c.json({ ok: true, name: 'code-review-agent2', version: '1.0.0' });
   });
 
   app.post('/api/auth/session', async (c: Context) => {

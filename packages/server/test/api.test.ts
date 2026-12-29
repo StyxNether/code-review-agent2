@@ -47,9 +47,10 @@ describe('server security baseline', () => {
     try {
       const health = await t.server.fetch(new Request('http://127.0.0.1/api/health'));
       expect(health.status).toBe(200);
-      const healthBody = await jsonOf<{ ok: boolean; name: string }>(health);
+      const healthBody = await jsonOf<{ ok: boolean; name: string; version: string }>(health);
       expect(healthBody.ok).toBe(true);
       expect(healthBody.name).toBe('code-review-agent2');
+      expect(healthBody.version).toBe('1.0.0');
 
       const unauth = await t.server.fetch(new Request('http://127.0.0.1/api/bootstrap'));
       expect(unauth.status).toBe(401);
