@@ -53,7 +53,7 @@ pnpm cra2            # 启动本地服务并打开浏览器（Web 为主）
 ### Web
 
 - **首次引导**：无配置启动自动进入向导（预设、key 与存储方式、默认模型、可选连通测试），完成后进入会话
-- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；运行中权限选择器禁用（服务端切换返回 409 `run_active`，需等待结束或取消）；会话内可切换模型（保留历史，并按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff；`write_file`/`edit_file` 的审批预览为 `diff` 库生成的标准 unified diff，含 `---`/`+++` 头与 `@@` hunk，超长按 4000 字符截断并标注）；右侧面板可通过顶部「收起右侧面板 / 展开右侧面板」按钮切换（键盘可达，偏好本地保存并在刷新后保留；窄屏下以不挤压主区的覆盖抽屉展开/收起）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
+- **编码会话**：选择工作区 → 新建会话 → 选择权限模式/模型 → 对话；运行中权限选择器禁用（服务端切换返回 409 `run_active`，需等待结束或取消）；会话内可切换模型（保留历史，并按目标模型 `context_window` 动态重估上下文预算，显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限）；Agent 调用工具时显示卡片；写文件/命令按权限模式弹审批（展示目的 + 操作 + 风险原因 + diff；`write_file`/`edit_file` 的审批预览为 `diff` 库生成的标准 unified diff，含 `---`/`+++` 头与 `@@` hunk，超长按 4000 字符截断并标注；输入超过 256 KiB 或 2000 行，或 diff 计算超过 100ms 时省略预览并提示“变更内容过大，已省略预览”）；右侧面板可通过顶部「收起右侧面板 / 展开右侧面板」按钮切换（键盘可达，偏好本地保存并在刷新后保留；窄屏下以不挤压主区的覆盖抽屉展开/收起）；可查看变更、回滚、查看上下文/用量与缓存命中；帮助面板汇总工具与权限说明
 - **可访问性**：审批与工具输出模态使用 `role=dialog`/`aria-modal`/`aria-labelledby`、document 级 Tab 焦点陷阱与初始聚焦；Escape 关闭（审批弹窗为「稍后处理」，pending 保留并可从顶部「处理待审批」重开；关闭/决策后焦点返回触发控件）；流式回复与等待气泡为 `role=status`/`aria-live=polite`；表单错误 `role=alert`、状态提示 `role=status`；图标/符号按钮带 `aria-label` 或可见文本；键盘 Tab/Enter/Space/Escape 可完成折叠、发送、审批等关键操作，并保留 `focus-visible` 样式
 - **工具完整输出预览/下载**：工具输出被截断并落盘时（普通工具统一 64 KiB 上限；`run_command` 单流输出超 8 KiB 头尾裁剪或总输出超 64 KiB 环缓冲即落盘），完整输出保存到 `<dataDir>/artifacts/<sessionId>/<toolCallId>.txt`；工具卡片提供「查看完整输出」弹窗（仅渲染前 50000 字符并提示下载，支持加载/错误/重试、关闭按钮、Escape 关闭与焦点陷阱）与「下载」（经认证端点 `GET /api/sessions/:id/artifacts/:toolCallId` 读取后以 Blob 保存为 `<toolCallId>.txt`）。端点为本地会话级只读入口：标识白名单 `[A-Za-z0-9_-]{1,120}`、目录包含校验、2 MiB 上限、仅 UTF-8 文本；响应只含 `{sessionId, toolCallId, content, byteLength}`（`content` 为工具原始输出），不包含 artifact 路径元数据，`fullOutputPath` 等标记不渲染，页面不展示数据目录/artifacts 绝对路径（工作区路径按既有设计在侧栏显示；应用自身拼接的「完整输出已落盘：…」「恢复日志：…」状态行在显示层脱敏）
 - **Markdown 与代码块**：安全渲染（禁止 raw HTML 与危险链接）；fenced 代码块保留行号与语言标识，并由本地打包的 `highlight.js`/`lowlight` 进行语法高亮（仅注册常用语言：JS/TS/JSX/TSX/JSON/Python/Bash/Shell/SQL/YAML/CSS/HTML/XML/Markdown/C/C++/Java/Go/Rust；未知或未注册语言回退纯文本；明/暗主题配色自适应；无 CDN/外链、无内联脚本/样式）；内联代码若像工作区相对路径（`path`、`path:line`、`path:line-line`，1-based；需含 `/` 或常见源码/配置扩展名，`console.log`/`Math.max` 等裸标识不建链）渲染为可点击入口（按钮语义、键盘可达），点击切换文件页并加载当前会话工作区的文件、滚动并高亮目标行/行范围；绝对路径、盘符路径、`..` 越界与普通文本不建链，凭证路径/不存在文件/无工作区或未选择工作区给出可读提示
@@ -98,7 +98,7 @@ cra2 eval --cases-dir <dir>     # 指定评测用例目录（默认仓库 eval/c
 cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 ```
 
-评测框架不发起网络请求：使用真实 `@cra2/core`（会话/存储/权限/上下文/审查/运行器）配合 `eval/cases/*.json` 中的确定性脚本化 `ChatModelPort` 响应执行。每个用例声明内联输入文件/任务、脚本化模型步骤与预期断言，覆盖：findings 命中与 JSON 结构、`ReviewResult` 严格 schema 与单结果渲染（含校验失败重试一次与重试提示内容）、逐文件隔离审查（独立会话与文件提示）、Agent 工具 trace（工具调用约束、无重复/无死循环、模型调用上限、收尾调用禁用工具）、审批允许/拒绝/headless 自动拒绝、`max_rounds` 无工具收尾与前缀事件、durable 事件契约与 `tool.started/completed` 一一配对，以及 tokens / cached tokens（未知保持未知不写 0）/ cachedInputTokens 与缓存命中率（汇总仅以有缓存数据用例的输入为分母）/ 耗时报告。评测用例属于可信配置（`--cases-dir`/`--fixture` 可载入外部 JSON）；review 输入路径被限制在临时工作区内，review 用例可通过 `request.allowExec` 开启 `run_command`（按 `permissionMode`/headless 规则执行）；agent 用例使用完整工具集（不读取 `allowExec`），命令工具受 `permissionMode`/`headless`/`approvalPolicy` 约束、cwd 限定在临时工作区；每用例默认 30 秒超时中止。失败用例退出码 1，参数或用例文件错误退出码 2。
+评测框架不发起网络请求：使用真实 `@cra2/core`（会话/存储/权限/上下文/审查/运行器）配合 `eval/cases/*.json` 中的确定性脚本化 `ChatModelPort` 响应执行。每个用例声明内联输入文件/任务、脚本化模型步骤与预期断言，覆盖：findings 命中与 JSON 结构、`ReviewResult` 严格 schema 与单结果渲染（含校验失败重试一次与重试提示内容）、逐文件隔离审查（独立会话与文件提示）、Agent 工具 trace（工具调用约束、无重复/无死循环、模型调用上限、收尾调用禁用工具）、审批允许/拒绝/headless 自动拒绝、`max_rounds` 无工具收尾与前缀事件、durable 事件契约（envelope/payload、同会话 seq 单调唯一、runId 配对）与 `tool.started/completed` 按会话一一配对且 started 先于 completed，以及 tokens / cached tokens（未知保持未知不写 0）/ cachedInputTokens 与缓存命中率（汇总仅以有缓存数据用例的输入为分母）/ 耗时报告。评测用例属于可信配置（`--cases-dir`/`--fixture` 可载入外部 JSON）；review 输入路径被限制在临时工作区内，review 用例可通过 `request.allowExec` 开启 `run_command`（按 `permissionMode`/headless 规则执行）；agent 用例使用完整工具集（不读取 `allowExec`），命令工具受 `permissionMode`/`headless`/`approvalPolicy` 约束、cwd 限定在临时工作区；每用例默认 30 秒超时中止。失败用例退出码 1，参数或用例文件错误退出码 2。
 
 ## 工具与权限
 
@@ -132,7 +132,8 @@ cra2 eval -o out/eval.md        # 写入文件（stdout 保持为空）
 - 工具输出/命令输出/grep 块/read_file 首行截断按 UTF-8 字符边界切分，不产生 U+FFFD 乱码；完整 artifact 保留原文
 - 删除会话（Web、`cra2 sessions delete` 或存储 API）在数据库删除成功后清理该会话的 artifacts：工具输出目录 `<dataDir>/artifacts/<sessionId>/`、快照备份、patch journal 恢复日志与失败备份、审查报告（`<dataDir>/artifacts/reviews/` 下记录路径）；清理严格校验 `sessionId` 与路径包含、不跟随符号链接/联接点，DB 删除失败时不触碰任何文件，不影响其它会话、工作区或数据目录外文件
 - 不支持 PDF、图片、音视频、二进制内容；不支持向量嵌入检索（预留接口）；不做 LSP/符号级索引
-- 上下文压缩有损（新 epoch 摘要 ≤4000 tokens，原始轨迹与旧 epoch 行保留在数据库）；本地服务仅绑定 127.0.0.1
+- 上下文压缩有损（新 epoch 摘要 ≤4000 tokens，原始轨迹与旧 epoch 行保留在数据库）；压缩阈值按当前 `settings.json` 动态读取；本地服务仅绑定 127.0.0.1
+- LLM 请求重试沿用锁定版 LangChain `AsyncCaller`（`maxRetries` 默认 3 次，429/5xx/网络/超时等按 SDK 策略重试；个别不可重试的 4xx 如 422 也可能被重试）；流式中途断开不重试
 - 模型预设参数为可编辑参考值（来源见 [docs/MODELS.md](docs/MODELS.md)）：`context_window` 作为会话默认上下文预算（按会话当前模型动态求值；显式 `CRA2_MAX_CONTEXT_TOKENS` 设置时取两者较小值；无元数据回退 env 或 100000；不扣除 `max_output_tokens` 输出预留），`supports_vision` 仅作界面提示（v1 仍拒绝图片/二进制读取），`max_output_tokens` 配置后作为默认 `max_tokens` 上限（连通性探测不继承），供应商拒绝时可留空；“从供应商刷新模型”只读取已保存供应商的 `base_url` 与 key 并查询 `/models`（不联网拉取文档/价格），只向草稿追加缺失模型（字符串简写），不会自动删除本地模型或覆写模型参数
 - `cra2 review` 默认静态审查，`--allow-exec` 在无交互环境下弱于 Web 交互审查（需审批动作一律拒绝）
 - 窄屏仅做可用降级（右面板覆盖抽屉、侧栏顶部堆叠、无横向溢出），不做移动端专门交互/触控优化
@@ -167,6 +168,7 @@ git archive --format=zip --prefix=code-review-agent2/ -o "../STUDENT_ID_NAME.zip
 ```
 
 - `git archive` 只打包已跟踪的源码、测试、配置与文档，自动排除 `node_modules/`、`out/`、`.git/`、`.env*`、本地数据目录（`~/.cra2` / `CRA2_HOME`）与 `*.pptx` 等未入库文件，通常远小于 200 MB。
+- 可选演示视频不会被 `git archive` 自动包含，且不要为打包把视频提交进仓库：将上面的 zip 解压到本地临时目录，把视频（建议命名为 `demo.mp4`）复制到 `code-review-agent2/` 目录后重新压缩为课程要求文件名；或用本机压缩工具直接向已有 zip 追加视频。打包后确认总大小仍 **< 200 MB**，并检查视频画面/音频不出现真实 API key、个人路径或其他敏感信息。
 - 若手动压缩，请排除上述目录与本地辅助文档，并确认包内不含真实密钥、个人路径或学号/姓名；文件名仅在本机按课程要求填写。
 - 提交前可解压核对：`pnpm install --frozen-lockfile --offline && pnpm build && pnpm test` 仍可复现。
 
@@ -182,7 +184,7 @@ pnpm test:e2e                    # Playwright 关键路径（使用本机 Chrome
 pnpm cra2 eval                   # 离线评测用例（假模型，不联网）
 ```
 
-测试内禁止真实网络调用（LLM 一律 mock；评测仅使用脚本化模型）；测试临时目录由各测试文件自清理（e2e fixture home 与带 PID 的 `cra2-e2e-ws-*` 工作区目录由 Playwright `globalTeardown` 与 fixture 启动清扫按同一白名单回收；重复运行不累积）。`pnpm lint` 使用 typescript-eslint 类型感知规则（`recommendedTypeChecked` + `projectService`，覆盖各包 `src`/`test` 与 e2e 下 `.ts`；e2e fixture `.mjs` 纳入推荐规则与 `e2e/tsconfig.json` 的 `allowJs` 检查；含 `no-floating-promises`/`no-misused-promises`，要求 0 error/0 warning，脚本带 `--max-warnings 0`）。pnpm 11 的原生依赖构建许可在 `pnpm-workspace.yaml` 的 `allowBuilds`（等价于 `onlyBuiltDependencies`）中显式允许 `better-sqlite3`、`@vscode/ripgrep`，干净安装后原生二进制可直接工作。本地开发辅助文档不随仓库分发（不入库）。
+测试内禁止真实网络调用（LLM 一律 mock；评测仅使用脚本化模型；Vitest 全局 setup 禁用 `globalThis.fetch`，各包均有护栏安装断言）；测试临时目录由各测试文件自清理（core staging root 由 `globalSetup` 清扫死进程残留并单测 `sweepStaleRuns`；e2e fixture home 与带 PID 的 `cra2-e2e-ws-*` 工作区目录由 Playwright `globalTeardown` 与 fixture 启动清扫按同一白名单回收；重复运行不累积）。`pnpm lint` 使用 typescript-eslint 类型感知规则（`recommendedTypeChecked` + `projectService`，覆盖各包 `src`/`test` 与 e2e 下 `.ts`；e2e fixture `.mjs` 纳入非类型感知推荐规则与 `e2e/tsconfig.json` 的 `allowJs` 语法/模块解析范围（`checkJs: false`，不做 JS 类型检查）；含 `no-floating-promises`/`no-misused-promises`，要求 0 error/0 warning，脚本带 `--max-warnings 0`）。pnpm 11 的原生依赖构建许可在 `pnpm-workspace.yaml` 的 `allowBuilds`（等价于 `onlyBuiltDependencies`）中显式允许 `better-sqlite3`、`@vscode/ripgrep`，干净安装后原生二进制可直接工作。本地开发辅助文档不随仓库分发（不入库）。
 
 ## 路线图
 

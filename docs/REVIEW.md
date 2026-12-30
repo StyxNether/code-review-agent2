@@ -1,5 +1,7 @@
 # REVIEW.md — Homework 1 评审报告与整改清单
 
+> **历史快照**：本报告针对 commit `87c7d86`（2026-12-29），其中测试统计、问题状态与对本地 `docs/PROGRESS.md`/`AGENTS.md` 的引用仅代表当时状态，不代表当前实现；后续审查、整改与最终结论见 [docs/REVIEW-2.md](REVIEW-2.md)。
+>
 > 项目：`code-review-agent2`（CLI 命令 `cra2`）· 作业：Homework 1（Code Agent：代码审查与编码助手）
 > 评审日期：2026-12-29 · 被评审版本：`87c7d86`（源码与 M6 `e88f212` 一致；新评审文档提交后行号不变）
 > 评审依据：`Homework 1.pptx` 评审标准（功能完整性 40%、Agent 架构 30%、代码质量 20%、文档 10%）
