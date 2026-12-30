@@ -171,6 +171,8 @@ describe('core read model', () => {
       expect(detail.messages.map((message) => message.id)).toEqual([userMessage.id]);
       expect(detail.turns.map((item) => item.id)).toEqual([turn.id, secondTurn.id, undoneTurn.id]);
       expect(detail.runs.map((item) => item.id)).toEqual([run.id]);
+      expect(readModel.listRuns(session.id).map((item) => item.id)).toEqual([run.id]);
+      expect(readModel.listRuns('missing')).toEqual([]);
       expect(detail.usage.calls).toBe(1);
       expect(detail.usage.cachedTokens).toBe(40);
       expect(detail.callUsage).toHaveLength(1);
@@ -287,6 +289,66 @@ describe('core read model', () => {
       const envChange = brokenFactory.listSessionChanges(session.id).find((item) => item.path === '.env');
       expect(envChange?.credentialMasked).toBe(true);
       expect(envChange?.diff).not.toContain('FAKE_SECRET');
+    } finally {
+      storage.close();
+    }
+  });
+
+  it('masks secret patterns in non-credential session change diffs', async () => {
+    const ws = makeWorkspace('read-model-secret-diff');
+    const storage = createStorage({ dataDir: ws.dataDir });
+    try {
+      const workspaces = createWorkspaceService(storage.workspaces);
+      const workspaceRecord = workspaces.register({
+        path: ws.root,
+        pathReal: ws.workspace.rootReal,
+        name: '脱敏工作区',
+      });
+      const readModel = createCoreReadModel({
+        storage,
+        workspaceFactory: (root) => createWorkspace({ root, dataDir: ws.dataDir, appHome: ws.dataDir }),
+      });
+      const session = await storage.sessions.createSession({
+        workspaceId: workspaceRecord.id,
+        title: '脱敏会话',
+        modelRef: 'Test/scripted',
+        permissionMode: 'auto',
+      });
+      const secretPath = writeText(
+        ws.root,
+        'config.py',
+        'API_KEY = "sk-REAL-SECRET-1234567890"\napi_key=supersecret\nnote: sk-REAL-SECRET-1234567890\n',
+      );
+      storage.snapshots.recordSnapshot({
+        sessionId: session.id,
+        path: secretPath,
+        beforeBytes: Buffer.from('API_KEY = ""\napi_key=\nnote: \n'),
+        afterBytes: Buffer.from(
+          'API_KEY = "sk-REAL-SECRET-1234567890"\napi_key=supersecret\nnote: sk-REAL-SECRET-1234567890\n',
+        ),
+      });
+      const safePath = writeText(ws.root, 'sk-secret-file.ts', 'export const ok = 1;\n');
+      storage.snapshots.recordSnapshot({
+        sessionId: session.id,
+        path: safePath,
+        beforeBytes: null,
+        afterBytes: Buffer.from('export const ok = 1;\n'),
+      });
+
+      const changes = readModel.listSessionChanges(session.id);
+      const secretChange = changes.find((item) => item.path === 'config.py');
+      expect(secretChange).toBeDefined();
+      expect(secretChange?.diff).toContain('sk-***');
+      expect(secretChange?.diff).toContain('API_KEY=***');
+      expect(secretChange?.diff).toContain('api_key=***');
+      expect(secretChange?.diff).not.toContain('sk-REAL-SECRET-1234567890');
+      expect(secretChange?.diff).not.toContain('supersecret');
+      expect(secretChange?.addedLines).toBe(3);
+      expect(secretChange?.removedLines).toBe(3);
+      // Masking content (not the rendered diff) keeps path headers intact.
+      const safeChange = changes.find((item) => item.path === 'sk-secret-file.ts');
+      expect(safeChange?.diff).toContain('sk-secret-file.ts');
+      expect(safeChange?.diff).not.toContain('sk-***');
     } finally {
       storage.close();
     }

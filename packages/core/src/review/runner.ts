@@ -17,12 +17,17 @@ import {
 } from '../files/read-file.js';
 import type { ReadTracker } from '../files/read-tracker.js';
 import type { MemoryService } from '../memory/service.js';
-import { createPermissionEngine, type PermissionEngine } from '../permissions/engine.js';
+import {
+  createPermissionEngine,
+  type PermissionAuditEvent,
+  type PermissionEngine,
+} from '../permissions/engine.js';
 import { maskSecrets } from '../permissions/redact.js';
 import type { SessionRecord } from '../session/types.js';
 import type { Storage } from '../storage/index.js';
 import type { ToolDef } from '../tools/types.js';
 import { mergeUsageSummaries } from '../util/usage-summary.js';
+import { decodeUtf8Head } from '../util/utf8.js';
 import { createBuiltinTools } from '../tools/builtin.js';
 import type { Workspace } from '../workspace/workspace.js';
 import {
@@ -54,10 +59,16 @@ export interface ReviewRunnerOptions {
   context: ContextManager;
   llm: ChatModelPort | ((session: SessionRecord) => ChatModelPort);
   memory?: MemoryService;
-  /** Default model ref recorded on review sessions when llm is a factory. */
-  modelRef?: string;
+  /**
+   * Default model ref recorded on review sessions. Accepts a lazy resolver so
+   * callers can follow the current configured default (e.g. onboarding or a
+   * runtime default switch) instead of freezing the startup value.
+   */
+  modelRef?: string | (() => string);
   createPermission?: (workspace: Workspace) => PermissionEngine;
   rules?: readonly PermissionRule[];
+  /** Optional sink for engine-level permission audit events. */
+  onPermissionAudit?: (event: PermissionAuditEvent) => void;
   projectId?: string;
   appHome?: string;
   dataDir?: string;
@@ -156,7 +167,7 @@ function formatStdinContent(stdin: string): { content: string; truncated: boolea
       // Defensive guard if the line/byte caps ever change: clip the first line
       // so the prompt always stays within the byte budget.
       const budget = Math.max(0, INLINE_REVIEW_MAX_CONTENT_BYTES - 80);
-      const clipped = Buffer.from(formatted, 'utf8').subarray(0, budget).toString('utf8');
+      const clipped = decodeUtf8Head(Buffer.from(formatted, 'utf8'), budget);
       formattedLines.push(`${clipped}… [输出超过 ${String(INLINE_REVIEW_MAX_CONTENT_BYTES)} 字节上限，已截断]`);
       usedBytes = INLINE_REVIEW_MAX_CONTENT_BYTES;
       lineTruncated = true;
@@ -274,6 +285,7 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
       store: storage.approvals,
       workspace,
       ...(options.rules !== undefined ? { rules: options.rules } : {}),
+      ...(options.onPermissionAudit !== undefined ? { audit: options.onPermissionAudit } : {}),
       ...(options.clock !== undefined ? { clock: options.clock } : {}),
     });
   }
@@ -282,8 +294,12 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
     if (request.modelRef !== undefined && request.modelRef.trim() !== '') {
       return request.modelRef;
     }
-    if (options.modelRef !== undefined && options.modelRef.trim() !== '') {
-      return options.modelRef;
+    // Evaluate a lazy resolver on every run so onboarding and runtime default
+    // model changes apply without restarting the service.
+    const configured =
+      typeof options.modelRef === 'function' ? options.modelRef() : options.modelRef;
+    if (configured !== undefined && configured.trim() !== '') {
+      return configured;
     }
     if (typeof options.llm !== 'function') {
       return options.llm.modelRef || options.llm.model || 'review/default';
@@ -307,6 +323,9 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
       throw new ReviewError(`审查会话不存在：${input.sessionId}`, 'not_found');
     }
     const tools = input.tools;
+    // Scope memory tools/recall to the reviewed workspace's project unless a
+    // static runner-level override was explicitly configured.
+    const projectId = options.projectId ?? session.workspaceId;
     const agent = createSessionAgent({
       sessionId: input.sessionId,
       storage,
@@ -316,7 +335,7 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
       dataDir,
       llm: options.llm,
       ...(options.memory !== undefined ? { memory: options.memory } : {}),
-      ...(options.projectId !== undefined ? { projectId: options.projectId } : {}),
+      ...(projectId !== undefined ? { projectId } : {}),
       ...(options.env !== undefined ? { env: options.env } : {}),
       ...(options.timeoutSources !== undefined ? { timeoutSources: options.timeoutSources } : {}),
       ...(options.tracker !== undefined ? { tracker: options.tracker } : {}),

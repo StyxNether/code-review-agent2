@@ -3,7 +3,10 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   createContextManager,
+  createMemoryService,
+  createPermissionEngine,
   createReviewRunner,
+  createSessionAgent,
   createSessionService,
   createStorage,
   INLINE_REVIEW_MAX_CONTENT_BYTES,
@@ -235,6 +238,16 @@ describe('review runner', () => {
       expect(reviews[0]?.result).toEqual(result.result);
       expect(reviews[0]?.workspaceId).toBeDefined();
       expect(env.storage.sessions.getSession(result.sessionId)?.workspaceId).toBe(reviews[0]?.workspaceId);
+      const storedTools = JSON.parse(
+        env.storage.sessions.getSession(result.sessionId)?.toolsCanonicalJson ?? '[]',
+      ) as Array<{ name: string }>;
+      expect(storedTools.map((tool) => tool.name).sort()).toEqual([
+        'glob',
+        'grep',
+        'list_dir',
+        'memory_search',
+        'read_file',
+      ]);
       expect(env.storage.sessions.listRuns(result.sessionId)[0]?.kind).toBe('review');
       expect(
         env.storage.sessions
@@ -254,8 +267,151 @@ describe('review runner', () => {
       expect(md.format).toBe('markdown');
       expect(md.exitCode).toBe(0);
       expect(md.report).toBe(md.markdown);
+
+      // Default chat send on the review session is rejected before any run is created.
+      const chatAgent = createSessionAgent({
+        sessionId: result.sessionId,
+        storage: env.storage,
+        context: env.context,
+        permission: createPermissionEngine({
+          store: env.storage.approvals,
+          workspace: env.base.workspace,
+        }),
+        workspace: env.base.workspace,
+        dataDir: env.base.dataDir,
+        llm: new ScriptedChatModel([{ content: 'should not run' }]),
+      });
+      await expect(chatAgent.sendMessage({ text: '继续这个审查会话' })).rejects.toMatchObject({
+        code: 'review_session_read_only',
+      });
+      expect(
+        env.storage.sessions.listRuns(result.sessionId).filter((run) => run.kind === 'chat'),
+      ).toHaveLength(0);
     } finally {
       env.storage.close();
+    }
+  });
+
+  it('resolves the default review model lazily on each run and lets explicit requests override it', async () => {
+    const base = makeWorkspace('review-lazy-model');
+    const storage = createStorage({ dataDir: base.dataDir });
+    try {
+      const context = createContextManager({
+        database: storage.database,
+        sessions: storage.sessions,
+        maxContextTokens: 100_000,
+      });
+      writeText(base.root, 'a.py', 'print(1)\n');
+      const model = new ScriptedChatModel([
+        { content: reviewJson({ file: 'a.py' }) },
+        { content: reviewJson({ file: 'a.py' }) },
+        { content: reviewJson({ file: 'a.py' }) },
+      ]);
+      let currentDefault = 'Kimi/kimi-k3';
+      const runner = createReviewRunner({
+        storage,
+        context,
+        llm: model,
+        modelRef: () => currentDefault,
+        reportDir: path.join(base.dataDir, 'reports'),
+      });
+      const first = await runner.run({ paths: ['a.py'], cwd: base.root });
+      expect(storage.sessions.getSession(first.sessionId)?.modelRef).toBe('Kimi/kimi-k3');
+      currentDefault = 'OpenAI/gpt-6-astra';
+      const second = await runner.run({ paths: ['a.py'], cwd: base.root });
+      expect(storage.sessions.getSession(second.sessionId)?.modelRef).toBe('OpenAI/gpt-6-astra');
+      const third = await runner.run({
+        paths: ['a.py'],
+        cwd: base.root,
+        modelRef: 'Explicit/model',
+      });
+      expect(storage.sessions.getSession(third.sessionId)?.modelRef).toBe('Explicit/model');
+    } finally {
+      storage.close();
+    }
+  });
+
+  it('scopes memory_search and pinned memory to the review session workspace', async () => {
+    const base = makeWorkspace('review-project-memory');
+    const storage = createStorage({ dataDir: base.dataDir });
+    try {
+      const context = createContextManager({
+        database: storage.database,
+        sessions: storage.sessions,
+        maxContextTokens: 100_000,
+      });
+      const workspace = storage.workspaces.create({
+        path: base.root,
+        pathReal: base.workspace.rootReal,
+        name: 'review-memory-ws',
+      });
+      const otherWorkspace = storage.workspaces.create({
+        path: `${base.root}-other`,
+        pathReal: `${base.root}-other`,
+        name: 'other-ws',
+      });
+      const memory = createMemoryService({
+        database: storage.database,
+        store: storage.memories,
+        appHome: base.dataDir,
+        mirrorEnabled: false,
+      });
+      await memory.remember(
+        {
+          kind: 'semantic',
+          scope: 'project',
+          key: 'project.db',
+          content: '项目专用记忆：数据库使用 SQLite WAL 模式',
+          evidence: ['file:README.md'],
+        },
+        { origin: 'user', source: 'user', projectId: workspace.id },
+      );
+      await memory.remember(
+        {
+          kind: 'semantic',
+          scope: 'project',
+          key: 'project.other',
+          content: '其他项目记忆：数据库不应出现',
+          evidence: ['file:README.md'],
+        },
+        { origin: 'user', source: 'user', projectId: otherWorkspace.id },
+      );
+      const model = new ScriptedChatModel([
+        {
+          content: '',
+          toolCalls: [
+            { id: 'call_mem_project', name: 'memory_search', arguments: { query: '数据库', scope: 'project' } },
+            { id: 'call_mem_all', name: 'memory_search', arguments: { query: '数据库' } },
+          ],
+          usage: { inputTokens: 20, outputTokens: 5 },
+        },
+        { content: reviewJson({ file: 'a.py' }) },
+      ]);
+      writeText(base.root, 'a.py', 'print(1)\n');
+      const runner = createReviewRunner({
+        storage,
+        context,
+        llm: model,
+        memory,
+        reportDir: path.join(base.dataDir, 'reports'),
+      });
+      const result = await runner.run({ paths: ['a.py'], cwd: base.root });
+      expect(result.kind).toBe('inline');
+      const toolMessages = (model.calls[1]?.messages ?? []).filter((message) => message.role === 'tool');
+      expect(toolMessages).toHaveLength(2);
+      for (const message of toolMessages) {
+        expect(message.content).toContain('项目专用记忆：数据库使用 SQLite WAL 模式');
+        expect(message.content).not.toContain('其他项目记忆：数据库不应出现');
+      }
+      const injected = storage.sessions
+        .listMessages(result.sessionId)
+        .filter((message) => message.kind === 'internal_memory');
+      expect(
+        injected.some((message) => message.content.includes('项目专用记忆：数据库使用 SQLite WAL 模式')),
+      ).toBe(true);
+      expect(injected.some((message) => message.content.includes('其他项目记忆：数据库不应出现'))).toBe(false);
+    } finally {
+      storage.close();
     }
   });
 

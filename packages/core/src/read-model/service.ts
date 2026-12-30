@@ -66,6 +66,8 @@ export interface CoreReadModel {
   getSessionDetail(sessionId: string): SessionDetailData | undefined;
   getMessage(id: string): MessageRecord | undefined;
   getTurnByClientMessageId(sessionId: string, clientMessageId: string): TurnRecord | undefined;
+  /** Lightweight run list for callers that must not build the full session detail. */
+  listRuns(sessionId: string): RunRecord[];
   findRunningRun(sessionId: string): RunRecord | undefined;
   listEvents(sessionId: string, filter?: EventListFilter): EventRecord[];
   latestEventSeq(sessionId: string): number;
@@ -113,6 +115,10 @@ export function createCoreReadModel(options: CoreReadModelOptions): CoreReadMode
 
     getTurnByClientMessageId(sessionId, clientMessageId) {
       return storage.sessions.getTurnByClientMessageId(sessionId, clientMessageId);
+    },
+
+    listRuns(sessionId) {
+      return storage.sessions.listRuns(sessionId);
     },
 
     findRunningRun(sessionId) {

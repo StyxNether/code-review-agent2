@@ -3,6 +3,8 @@ import path from 'node:path';
 import type { SessionChange } from '@cra2/protocol';
 import { summarizeDiff } from '../files/diff.js';
 import { decodeBuffer } from '../files/encoding.js';
+import { maskSecrets } from '../permissions/redact.js';
+import { utf8HeadEnd } from '../util/utf8.js';
 import type { SessionStore } from '../session/store.js';
 import type { SnapshotStore } from '../storage/snapshot-store.js';
 import type { WorkspaceStore } from '../storage/workspace-store.js';
@@ -13,7 +15,8 @@ const MAX_DIFF_INPUT_BYTES = 256 * 1024;
 function readTextLimited(target: string): string | undefined {
   try {
     const bytes = readFileSync(target);
-    const slice = bytes.length > MAX_DIFF_INPUT_BYTES ? bytes.subarray(0, MAX_DIFF_INPUT_BYTES) : bytes;
+    const end = utf8HeadEnd(bytes, MAX_DIFF_INPUT_BYTES);
+    const slice = end < bytes.length ? bytes.subarray(0, end) : bytes;
     const decoded = decodeBuffer(slice, { allowLossy: true });
     return decoded.ok ? decoded.decoded.text : slice.toString('utf8');
   } catch {
@@ -122,8 +125,14 @@ export function computeSessionChanges(options: ComputeSessionChangesOptions): Se
           credentialMasked: true,
         };
       } else {
-        const summary = summarizeDiff(relativePath, beforeText, afterText);
-        if (summary.diff.trim() === '' || (beforeText === afterText && snapshot.beforeExists === existsNow)) {
+        // Mask obvious secret patterns in file content before diffing so the
+        // change panel/API stays consistent with approval previews; masking on
+        // the content (not the rendered diff) preserves line counts and avoids
+        // touching path headers.
+        const maskedBefore = maskSecrets(beforeText);
+        const maskedAfter = maskSecrets(afterText);
+        const summary = summarizeDiff(relativePath, maskedBefore, maskedAfter);
+        if (summary.diff.trim() === '' || (maskedBefore === maskedAfter && snapshot.beforeExists === existsNow)) {
           continue;
         }
         change = {
