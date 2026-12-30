@@ -105,6 +105,7 @@ protocol  ←  core  ←  server  ←  cli
 - **vendoring 单元 = `packages/protocol` + `packages/core`**（不是 core 单独）：H1 是两者的真源；H2 以源码 vendoring 方式同时引入两者，`VENDOR.json` 同时记录两个包（base commit 与本地补丁说明）。
 - **存储归属**：`core` 拥有存储端口（Storage/repository 接口）与 SQLite/Drizzle 实现（打开/WAL/迁移/事务/单写者），通过注入的 `dataDir`/`appHome` 定位数据目录；`core` 内部除配置模块外**不得直接读数据目录或进程环境全局**；配置模块也只使用调用方注入的 `appHome`/`env` 解析路径与 `CRA2_*` 配置，不读 `process.env` 全局。`server` 只组合 Hono/HTTP/SSE/静态托管/认证并调用 core 服务，不直接持有 SQL/业务存储/迁移。
 - **读模型与组合根**：`core` 提供读模型 `createCoreReadModel`（聚合会话详情/事件/运行状态/审批/审查/用量/文件变更预览；`workspaceFactory` 必填以对凭证路径 diff 脱敏 fail-closed）、工作区服务 `createWorkspaceService` 以及 H1 组合根 helper（`packages/core/src/runtime/composition.ts`：`createRuntimeContextManager`、`createRuntimeLlmSummarizer`、`createRuntimeSessionService`、`createRuntimeReviewRunner`、`createRuntimeSessionAgent`、`createRuntimeAgentCache`、`resolveTimeoutSources`）；权限模式切换经 `SessionService.switchPermissionMode` 在单事务内更新会话并追加 `permission.mode_changed` 审计事件。`server/src/routes/*`、`server/src/views.ts`、`server/src/http.ts` 仅做 HTTP 编排、DTO 映射与错误映射，不直读 `ctx.storage` 存储端口（由 `packages/server/test/layering.test.ts` 锁定）；`server/src/context.ts` 与 `cli/src/commands/review.ts`、`cli/src/commands/sessions.ts` 复用同一组组合根 helper。`server/src/context.ts` 作为组合根仅保留装配级 `storage` 访问（向 core helper 注入 storage/clock 与记忆服务事件桥接写入）；其余收口项记入 `docs/PROGRESS.md` Backlog。
+- **有界子模块与共享 helper（代码卫生）**：`core/src/agent/session-agent.ts`（1197→110 行）保留会话代理入口（审批/取消/撤销组装），类型与常量、共享上下文、运行态/上下文钩子/终态回填拆分到 `session-agent-*.ts`（types 132 / support 62 / context 247 / run 407 / send 395 行）；`core/src/session/store.ts`（1118→120 行）保留 `SessionStore` 端口与组合，行映射/校验、会话-回合-运行、消息-事件、用量-快照拆分到 `store-*.ts`（rows 212 / validation 15 / context 37 / sessions 429 / messages 177 / usage-snapshots 211 行）；两处导出面与行为保持不变。通用 helper 收敛为单一实现：`messageText`/`parseToolArgs`（`core/src/util/message-content.ts`）、`isRecord`（`@cra2/protocol/record` 纯函数子路径，`@cra2/protocol` barrel 同步导出；web 只从子路径导入以避免把 zod schema 打进浏览器包）、用量汇总与合并（`core/src/util/usage-summary.ts`）、dangling tool 回填（`core/src/agent/tool-backfill.ts`）。
 - LangChain / LangGraph 类型不得越出 `packages/core`；`server/web/cli` 只见 `protocol` 中的自有 DTO 与 `core` 暴露的纯接口。
 - `core` 不依赖 `server`、`web`、`cli`，不直接读 HTTP 栈；`core` 的 I/O 依赖（文件系统、SQLite、时钟、LLM 客户端）可注入，便于测试。
 - 不得在 core 内放置 H1 专属的 UI/服务端配置；H1 会话行为由 `SessionAgent` 包装通用 `TaskRuntime` 实现（见 §19.1），H2 可直接复用通用运行时与工具。
@@ -763,6 +764,7 @@ interface EphemeralEvent<T = unknown> {
 - **模型目录与预设回归专项**：`listProviderModels` 假 HTTP（成功/401/5xx/超时/取消/畸形响应/密钥掩码，无真实网络）；9 个内置预设各取代表模型断言 `thinking`/`temperature`/`max_tokens`/`context_window` 的解析与请求体。
 - **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、Markdown 代码块本地高亮（token 类名、未知语言纯文本回退、代码内脚本不执行）、聊天内联代码与审查 findings 文件链接跳转（目标行/范围高亮与滚动、不存在文件/凭证路径/无工作区可读提示）、截断工具输出的完整输出预览弹窗（截断预览、焦点、Escape 关闭）与 Blob 下载（`<toolCallId>.txt`）且页面不出现服务器绝对路径、右面板折叠与 `localStorage` 持久化/键盘切换（窄屏默认抽屉且不挤压主区，390×844 与 800×600 无横向滚动、发送与回复可用）、审批弹窗焦点陷阱/`aria-labelledby`/Escape 关闭与焦点返回到重开控件、审查页、设置、会话导出；Windows 可运行。
 - **评测（eval）**：`cra2 eval` 读取 `eval/cases/*.json`（严格校验的声明式用例：任务、内联输入文件、脚本化模型响应、预期断言：JSON 结构、文件变更、findings 命中；trace 检查：工具调用约束、模型调用上限/无重复循环、审批请求/允许/拒绝与 headless 自动拒绝、max_rounds 收尾前缀事件与收尾调用禁用工具、关键提示消息内容、模型调用内容、逐文件独立会话数；契约：ReviewResult 严格 schema 与单一结果渲染、durable 事件 envelope/payload schema、tool.started/completed 一一配对；成本/缓存：tokens、cached tokens（未知不写 0）、cacheHitRate、耗时）；用真实 core + 确定性脚本化假模型执行，评测框架不发起网络请求（用例为可信配置，review 输入路径限制在临时工作区内；`request.allowExec` 仅用于 review 用例（默认 false），开启后按 `permissionMode`/headless 规则在临时工作区执行命令；agent 用例使用完整工具集（不读取 `allowExec`），命令受 `permissionMode`/`headless`/`approvalPolicy` 约束，cwd 限定临时工作区）；每用例默认 30s 超时中止；输出 JSON/Markdown 报告，失败用例退出码 1，用例文件/参数/重复 id 错误退出码 2；LLM Rubric 仅作可选非 CI 工具（v1 未接入）。
+- **代码卫生门禁**：ESLint 采用 typescript-eslint `recommendedTypeChecked` + `projectService`（覆盖各包 `src`/`test` 与 e2e；`no-floating-promises`/`no-misused-promises`/`await-thenable` 等类型感知规则要求 0 error/0 warning）；测试临时目录由各测试文件在 `afterAll` 自清理（共享 staging root 空后移除；e2e fixture home 由 Playwright `globalTeardown` 回收并在 fixture 启动时清扫旧目录），重复运行不残留累积。
 - 质量门禁：`pnpm -r typecheck`、`pnpm -r lint`、`pnpm -r test` 全绿；禁止空测试集；提交前自测。
 - **pnpm 原生依赖构建**：pnpm 11 默认不执行依赖构建脚本；须在 `pnpm-workspace.yaml` 显式允许 `better-sqlite3`、`@vscode/ripgrep` 等原生依赖（pnpm 11 实际配置键为 `allowBuilds`，对应旧版 `onlyBuiltDependencies`），否则安装后二进制不可用；干净安装（`pnpm install --frozen-lockfile`）与构建演练已验证。
 
@@ -871,6 +873,7 @@ interface TaskRuntimeOptions {
   memory?: MemoryPort;                        // 通用记忆端口；H2 角色记忆由 H2 自主实现
   eventSink?: (event: CoreEvent) => void;
   context?: ContextBuilder;                   // 纯函数 context；generic 路径用 buildRequest/fingerprint 生成消息与双指纹（默认内置）
+  executor?: ToolExecutor;                    // 可选共享执行器；createCore 传入 core.tools.executor，缺省新建
   // H1/runtime extras（H2 可省略）：
   workspace?: Workspace;
   dataDir?: string;
@@ -932,7 +935,7 @@ interface TaskRuntime {
 - **context**：每个模型调用都经注入的 `ContextBuilder.buildRequest` 生成非 system 消息与 `staticPrefixFingerprint`/`requestPrefixFingerprint`/`epoch`（默认使用内置纯函数实现）；`maxContextTokens` 预算裁剪只按完整 turn 边界（真实 user 消息 / task 边界）删除最旧历史，绝不拆散 assistant `toolCalls` 与其 `tool` 回复，且始终保留 task 消息。
 - **storage**：`options.storage`（`Storage` 或暴露 `.current` 的工厂）未显式提供 `snapshots`/`patchJournals`/`dataDir` 时自动派生（`dataDir` 缺省取 `storage.database.dataDir`），因此 generic 工具调用的写前快照与 `apply_patch` journal 真实生效。
 - **运行前校验**：工具集非空但缺少 `workspace`（或无法解析 `dataDir`）时，在第一次模型调用前返回结构化 `TaskResult`：`finishReason: 'error'`、`error.code: 'workspace_required' | 'data_dir_required'`，不发起模型调用、不逐工具静默失败。无工具任务不需要 workspace。
-- **storage 注入**：`createCore({ storage })` 时 `memory`/`permissions`/`storageFactory` 全部使用注入实例；`createCore().createTaskRuntime` 默认绑定该 `storage`、内置 `context`、`dataDir` 与注册表工具集。
+- **storage 注入**：`createCore({ storage })` 时 `memory`/`permissions`/`storageFactory` 全部使用注入实例；`createCore().createTaskRuntime` 默认绑定该 `storage`、内置 `context`、`dataDir`、注册表工具集并复用 `core.tools.executor`（`TaskRuntimeOptions.executor` 可显式覆盖）。
 
 **最小 H2 接线示例**：
 
