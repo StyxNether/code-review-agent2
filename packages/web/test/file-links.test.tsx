@@ -181,6 +181,21 @@ describe('file content line rendering', () => {
     expect(isLineHighlighted(2, null)).toBe(false);
   });
 
+  it('parses CRLF file content without stray carriage returns', () => {
+    const content = [
+      'demo.py（共 2 行，显示 1-2）',
+      '   1 | def divide(a, b):',
+      '   2 |     return a / b',
+    ].join('\r\n');
+    const lines = parseFileContentLines(content);
+    expect(lines).toEqual([
+      { text: 'demo.py（共 2 行，显示 1-2）' },
+      { lineNumber: 1, text: '   1 | def divide(a, b):' },
+      { lineNumber: 2, text: '   2 |     return a / b' },
+    ]);
+    expect(lines.some((line) => line.text.includes('\r'))).toBe(false);
+  });
+
   it('renders highlighted target lines with data attributes', () => {
     const content = ['demo.py（共 3 行，显示 1-3）', '   1 | one', '   2 | two', '   3 | three'].join('\n');
     const html = renderToStaticMarkup(<FileContentLines content={content} highlight={{ start: 2, end: 3 }} />);

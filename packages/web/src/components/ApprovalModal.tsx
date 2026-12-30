@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Approval, ApprovalScope } from '@cra2/protocol';
 import { isRecord } from '@cra2/protocol/record';
-import { focusInsideDialog, trapTabKey } from '../dialog-focus';
+import { focusInsideDialog, isTopModal, pushModal, removeModal, trapTabKey } from '../dialog-focus';
 import { toolLabel } from './ToolCard';
 
 export interface ApprovalDecisionInput {
@@ -45,6 +45,7 @@ export function ApprovalModal({
   const [reason, setReason] = useState('');
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const modalTokenRef = useRef<symbol>(Symbol('approval-modal'));
   const titleId = useId();
   useEffect(() => {
     setReason('');
@@ -55,8 +56,13 @@ export function ApprovalModal({
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
+    const token = modalTokenRef.current;
+    pushModal(token);
     dialog?.focus();
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (!isTopModal(token)) {
+        return;
+      }
       if (event.key === 'Escape') {
         if (onCloseRef.current === undefined) {
           return;
@@ -77,6 +83,7 @@ export function ApprovalModal({
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('keydown', onKeyDown, true);
+      removeModal(token);
       previous?.focus?.();
     };
   }, [approval.id]);

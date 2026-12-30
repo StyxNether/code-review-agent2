@@ -1,4 +1,4 @@
-import { createContext, isValidElement, useContext, type ReactNode } from 'react';
+import { createContext, isValidElement, memo, useContext, type ReactNode } from 'react';
 import bash from 'highlight.js/lib/languages/bash';
 import c from 'highlight.js/lib/languages/c';
 import cpp from 'highlight.js/lib/languages/cpp';
@@ -19,6 +19,7 @@ import rehypeSanitize from 'rehype-sanitize';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { parseFileLink, type FileLinkTarget } from '../file-links';
+import { createBoundedCache } from '../highlight-cache';
 import { FileLinkButton } from './FileLink';
 
 // Only a curated set of grammars is bundled: common web/config languages plus
@@ -129,6 +130,11 @@ const DISABLED_FILE_LINK_CONTEXT: FileLinkEnvironment = {
   onFileLink: () => undefined,
   disabled: true,
 };
+
+/** Streaming bubbles render plain code and highlight once the message is durable. */
+const HighlightCodeContext = createContext(true);
+
+const highlightCache = createBoundedCache<string, LineFragment[][] | undefined>(32);
 
 function safeHref(href: string | undefined): string | undefined {
   if (href === undefined) {
@@ -266,14 +272,21 @@ function splitHighlightedLines(root: unknown, lineCount: number): LineFragment[]
 }
 
 function highlightLines(grammar: GrammarName, code: string, lineCount: number): LineFragment[][] | undefined {
+  const key = `${grammar}\u0000${code}`;
+  if (highlightCache.has(key)) {
+    return highlightCache.get(key);
+  }
+  let result: LineFragment[][] | undefined;
   try {
     const tree: unknown = lowlight.highlight(grammar, code);
-    return splitHighlightedLines(tree, lineCount);
+    result = splitHighlightedLines(tree, lineCount);
   } catch {
     // Highlighting is a rendering enhancement: a grammar failure falls back to
     // the plain-text line renderer instead of breaking the message.
-    return undefined;
+    result = undefined;
   }
+  highlightCache.set(key, result);
+  return result;
 }
 
 function renderFragment(fragment: LineFragment, key: string): ReactNode {
@@ -307,6 +320,7 @@ function renderCode(
   children: ReactNode,
   onFileLink: (target: FileLinkTarget) => void,
   allowFileLinks: boolean,
+  highlightCode: boolean,
 ): ReactNode {
   const text = textOf(children);
   const language = extractLanguage(className);
@@ -322,7 +336,9 @@ function renderCode(
   const lines = codeText.split('\n');
   const grammar = LANGUAGE_ALIASES.get(language.toLowerCase());
   const fragments =
-    grammar === undefined || codeText === '' ? undefined : highlightLines(grammar, codeText, lines.length);
+    !highlightCode || grammar === undefined || codeText === ''
+      ? undefined
+      : highlightLines(grammar, codeText, lines.length);
   return (
     <code className={`code-block-code${language !== '' ? ` language-${language}` : ''}`} data-lang={language}>
       {lines.map((line, index) => (
@@ -339,7 +355,15 @@ function renderCode(
 
 function MarkdownCode({ className, children }: { className?: string; children?: ReactNode }): ReactNode {
   const environment = useContext(FileLinkContext);
-  return renderCode(className, children, environment.onFileLink, !environment.disabled);
+  const highlightCode = useContext(HighlightCodeContext);
+  return renderCode(className, children, environment.onFileLink, !environment.disabled, highlightCode);
+}
+
+export interface MarkdownProps {
+  content: string;
+  onFileLink?: (target: FileLinkTarget) => void;
+  /** Set false while streaming so code highlights once instead of per delta. */
+  highlightCode?: boolean;
 }
 
 /**
@@ -349,29 +373,32 @@ function MarkdownCode({ className, children }: { className?: string; children?: 
  * render with per-line numbers and locally bundled syntax highlighting
  * (unknown languages fall back to plain text); inline code that parses as a
  * workspace-relative `path[:line[-line]]` becomes a clickable file link.
+ *
+ * Memoized and backed by a bounded highlight cache so streaming deltas or
+ * unrelated ChatView updates never re-highlight completed messages.
  */
-export function Markdown({
+export const Markdown = memo(function Markdown({
   content,
   onFileLink = () => undefined,
-}: {
-  content: string;
-  onFileLink?: (target: FileLinkTarget) => void;
-}): ReactNode {
+  highlightCode = true,
+}: MarkdownProps): ReactNode {
   return (
     <div className="markdown">
       <FileLinkContext.Provider value={{ onFileLink, disabled: false }}>
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          rehypePlugins={[rehypeSanitize]}
-          components={{
-            a: ({ href, children }) => renderLink(href, children),
-            pre: ({ children }) => <pre className="code-block">{children}</pre>,
-            code: MarkdownCode,
-          }}
-        >
-          {content}
-        </ReactMarkdown>
+        <HighlightCodeContext.Provider value={highlightCode}>
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            rehypePlugins={[rehypeSanitize]}
+            components={{
+              a: ({ href, children }) => renderLink(href, children),
+              pre: ({ children }) => <pre className="code-block">{children}</pre>,
+              code: MarkdownCode,
+            }}
+          >
+            {content}
+          </ReactMarkdown>
+        </HighlightCodeContext.Provider>
       </FileLinkContext.Provider>
     </div>
   );
-}
+});

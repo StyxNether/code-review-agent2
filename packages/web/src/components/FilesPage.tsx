@@ -113,6 +113,7 @@ export function FilesPage({
   const [tree, setTree] = useState<FileTreeResponse | null>(null);
   const [treeError, setTreeError] = useState<string | null>(null);
   const [treeLoading, setTreeLoading] = useState(false);
+  const treeSeqRef = useRef(0);
 
   const [filePath, setFilePath] = useState('');
   const [filePages, setFilePages] = useState<FileContentResponse[]>([]);
@@ -126,6 +127,8 @@ export function FilesPage({
   const [changeSessionId, setChangeSessionId] = useState(sessions[0]?.id ?? '');
   const [changes, setChanges] = useState<SessionChange[]>([]);
   const [changeError, setChangeError] = useState<string | null>(null);
+  const [changeLoading, setChangeLoading] = useState(false);
+  const changeSeqRef = useRef(0);
 
   useEffect(() => {
     if (workspaceId === '' && workspaces[0] !== undefined) {
@@ -140,9 +143,12 @@ export function FilesPage({
   }, [sessions, changeSessionId]);
 
   useEffect(() => {
-    // Never show a directory tree / file content loaded from another workspace.
+    // Never show a directory tree / file content loaded from another workspace;
+    // invalidate any in-flight tree request and stop its loading indicator.
+    treeSeqRef.current += 1;
     setTree(null);
     setTreeError(null);
+    setTreeLoading(false);
     setFilePages([]);
     setFileError(null);
     setFileNotice(null);
@@ -239,8 +245,11 @@ export function FilesPage({
   }, [openRequest, workspaces, onRefreshWorkspaces, onOpenRequestHandled]);
 
   useEffect(() => {
+    // Invalidate any in-flight change request for the previous session.
+    changeSeqRef.current += 1;
     setChanges([]);
     setChangeError(null);
+    setChangeLoading(false);
   }, [changeSessionId]);
 
   useEffect(() => {
@@ -258,11 +267,20 @@ export function FilesPage({
   }, [highlight, filePages]);
 
   function handleWorkspaceChange(next: string): void {
-    // Invalidate any in-flight file load from the previous workspace and stop
-    // its loading indicator (the stale request's finally block will skip).
+    // Invalidate any in-flight file/tree load from the previous workspace and
+    // stop their loading indicators (stale requests skip their state writes).
     fileLoadSeqRef.current += 1;
+    treeSeqRef.current += 1;
     setFileLoading(false);
+    setTreeLoading(false);
     setWorkspaceId(next);
+  }
+
+  function handleChangeSessionChange(next: string): void {
+    // Invalidate any in-flight change request for the previous session.
+    changeSeqRef.current += 1;
+    setChangeLoading(false);
+    setChangeSessionId(next);
   }
 
   async function loadTree(): Promise<void> {
@@ -270,14 +288,27 @@ export function FilesPage({
       setTreeError('请先选择工作区');
       return;
     }
+    const seq = treeSeqRef.current + 1;
+    treeSeqRef.current = seq;
+    const targetWorkspaceId = workspaceId;
+    const targetPath = dirPath.trim() === '' ? '.' : dirPath.trim();
     setTreeLoading(true);
     setTreeError(null);
     try {
-      setTree(await api.fileTree(workspaceId, dirPath.trim() === '' ? '.' : dirPath.trim(), depth));
+      const result = await api.fileTree(targetWorkspaceId, targetPath, depth);
+      if (treeSeqRef.current !== seq) {
+        return;
+      }
+      setTree(result);
     } catch (err) {
+      if (treeSeqRef.current !== seq) {
+        return;
+      }
       setTreeError(errorText(err));
     } finally {
-      setTreeLoading(false);
+      if (treeSeqRef.current === seq) {
+        setTreeLoading(false);
+      }
     }
   }
 
@@ -343,12 +374,26 @@ export function FilesPage({
     if (changeSessionId === '') {
       return;
     }
+    const seq = changeSeqRef.current + 1;
+    changeSeqRef.current = seq;
+    const targetSessionId = changeSessionId;
     setChangeError(null);
+    setChangeLoading(true);
     try {
-      const detail = await api.sessionDetail(changeSessionId);
+      const detail = await api.sessionDetail(targetSessionId);
+      if (changeSeqRef.current !== seq) {
+        return;
+      }
       setChanges(detail.changes);
     } catch (err) {
+      if (changeSeqRef.current !== seq) {
+        return;
+      }
       setChangeError(errorText(err));
+    } finally {
+      if (changeSeqRef.current === seq) {
+        setChangeLoading(false);
+      }
     }
   }
 
@@ -403,7 +448,16 @@ export function FilesPage({
           <button type="button" className="btn primary" disabled={treeLoading} onClick={() => void loadTree()}>
             {treeLoading ? '加载中…' : '加载目录'}
           </button>
-          {treeError !== null && <span className="error-text">{treeError}</span>}
+          {treeLoading && (
+            <span className="muted" role="status" data-testid="file-tree-loading">
+              正在加载目录…
+            </span>
+          )}
+          {treeError !== null && (
+            <span className="error-text" role="alert" data-testid="file-tree-error">
+              {treeError}
+            </span>
+          )}
         </div>
         {tree !== null && (
           <div className="tree-list" data-testid="file-tree">
@@ -498,7 +552,7 @@ export function FilesPage({
             className="input"
             aria-label="变更对比会话"
             value={changeSessionId}
-            onChange={(event) => setChangeSessionId(event.target.value)}
+            onChange={(event) => handleChangeSessionChange(event.target.value)}
           >
             <option value="">选择会话…</option>
             {sessions.map((session) => (
@@ -507,11 +561,20 @@ export function FilesPage({
               </option>
             ))}
           </select>
-          <button type="button" className="btn" onClick={() => void loadChanges()}>
-            加载变更
+          <button type="button" className="btn" disabled={changeLoading} onClick={() => void loadChanges()}>
+            {changeLoading ? '加载中…' : '加载变更'}
           </button>
+          {changeLoading && (
+            <span className="muted" role="status" data-testid="change-loading">
+              正在加载变更…
+            </span>
+          )}
         </div>
-        {changeError !== null && <div className="alert error">{changeError}</div>}
+        {changeError !== null && (
+          <div className="alert error" role="alert" data-testid="change-error">
+            {changeError}
+          </div>
+        )}
         {changes.length === 0 ? (
           <div className="muted">该会话暂无文件变更</div>
         ) : (

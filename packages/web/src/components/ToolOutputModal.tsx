@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from 'react';
-import { focusInsideDialog, trapTabKey } from '../dialog-focus';
+import { focusInsideDialog, isTopModal, pushModal, removeModal, trapTabKey } from '../dialog-focus';
 import { TOOL_PREVIEW_MAX_CHARS, truncateArtifactPreview } from '../tool-artifact';
 
 export type ToolOutputModalState =
@@ -37,6 +37,7 @@ export function ToolOutputModal({
 }: ToolOutputModalProps): ReactNode {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const modalTokenRef = useRef<symbol>(Symbol('tool-output-modal'));
   const titleId = useId();
 
   useEffect(() => {
@@ -71,7 +72,12 @@ export function ToolOutputModal({
 
   // Document-level Escape + focus trap so focus on body cannot bypass them.
   useEffect(() => {
+    const token = modalTokenRef.current;
+    pushModal(token);
     const handleKeyDown = (event: KeyboardEvent): void => {
+      if (!isTopModal(token)) {
+        return;
+      }
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -90,6 +96,7 @@ export function ToolOutputModal({
     document.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('keydown', handleKeyDown, true);
+      removeModal(token);
     };
   }, []);
 

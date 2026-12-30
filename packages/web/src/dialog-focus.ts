@@ -7,6 +7,32 @@
 export const FOCUSABLE_SELECTOR =
   'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
+const modalStack: symbol[] = [];
+
+/**
+ * Tracks open modals so only the topmost one handles Escape/Tab when two
+ * dialogs overlap (e.g. a tool output preview plus an arriving approval).
+ */
+export function pushModal(token: symbol): void {
+  const existing = modalStack.indexOf(token);
+  if (existing >= 0) {
+    modalStack.splice(existing, 1);
+  }
+  modalStack.push(token);
+}
+
+export function removeModal(token: symbol): void {
+  const existing = modalStack.indexOf(token);
+  if (existing >= 0) {
+    modalStack.splice(existing, 1);
+  }
+}
+
+/** True when `token` is the most recently registered open modal. */
+export function isTopModal(token: symbol): boolean {
+  return modalStack.length > 0 && modalStack[modalStack.length - 1] === token;
+}
+
 /** Lists focusable descendants of a dialog in DOM order. */
 export function focusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));

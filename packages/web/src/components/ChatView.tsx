@@ -472,12 +472,15 @@ export function ChatView({
   const usage = chat.usage ?? detail?.usage;
   const latestSnapshot = detail?.snapshots.at(-1);
   const workspaceId = detail?.workspace?.id ?? detail?.session.workspaceId ?? '';
-  const handleFileLink =
-    onOpenFile === undefined
-      ? undefined
-      : (target: FileLinkTarget) => {
-          onOpenFile(workspaceId, target);
-        };
+  const handleFileLink = useMemo(
+    () =>
+      onOpenFile === undefined
+        ? undefined
+        : (target: FileLinkTarget) => {
+            onOpenFile(workspaceId, target);
+          },
+    [onOpenFile, workspaceId],
+  );
   const activeApproval = pendingApprovals[0];
   const approvalDismissed =
     activeApproval !== undefined && dismissedApprovalId === activeApproval.id;
@@ -693,7 +696,7 @@ export function ChatView({
                     </details>
                   )}
                   {entry.text !== '' ? (
-                    <Markdown content={entry.text} onFileLink={handleFileLink} />
+                    <Markdown content={entry.text} onFileLink={handleFileLink} highlightCode={false} />
                   ) : (
                     <span className="muted">正在生成…</span>
                   )}

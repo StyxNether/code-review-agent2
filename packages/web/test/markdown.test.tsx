@@ -258,6 +258,40 @@ describe('Markdown syntax highlighting', () => {
     expect(lines[5]).toContain('aria-hidden="true">6<');
     expect(lines[5]).toContain('hljs-keyword');
   });
+
+  it('normalizes CRLF input and keeps line numbers and tokens intact', () => {
+    const html = renderMarkdown(
+      ['```ts', 'const first: number = 1;', '// comment line', '```'].join('\r\n'),
+    );
+    const lines = codeLines(html);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('aria-hidden="true">1<');
+    expect(lines[0]).toContain('hljs-keyword');
+    expect(lines[0]).toContain('hljs-number');
+    expect(lines[1]).toContain('aria-hidden="true">2<');
+    expect(lines[1]).toContain('hljs-comment');
+    expect(html).not.toContain('\r');
+    expect(decodeText(html)).toContain('const first: number = 1;');
+    expect(decodeText(html)).toContain('// comment line');
+  });
+
+  it('can skip highlighting for streaming bubbles while keeping plain code lines', () => {
+    const html = renderToStaticMarkup(
+      <Markdown
+        content={['```ts', 'const streaming = 1;', '```'].join('\n')}
+        highlightCode={false}
+      />,
+    );
+    expect(html).toContain('code-block-code language-ts');
+    expect(html).not.toContain('hljs-');
+    expect(codeLines(html)).toHaveLength(1);
+    expect(html).toContain('const streaming = 1;');
+  });
+
+  it('exports a memoized Markdown component', () => {
+    const memoType = Symbol.for('react.memo');
+    expect((Markdown as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoType);
+  });
 });
 
 describe('Markdown file links', () => {
