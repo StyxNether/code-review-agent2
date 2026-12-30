@@ -17,7 +17,11 @@ import {
 import type { ChatModelPort } from '../llm/model.js';
 import type { MemoryService } from '../memory/service.js';
 import type { SessionMemoryExtractorPort } from '../memory/session-extract.js';
-import { createPermissionEngine, type PermissionEngine } from '../permissions/engine.js';
+import {
+  createPermissionEngine,
+  type PermissionAuditEvent,
+  type PermissionEngine,
+} from '../permissions/engine.js';
 import { createReviewRunner, type ReviewRunner, type ReviewRunnerOptions } from '../review/runner.js';
 import {
   createSessionService,
@@ -169,6 +173,8 @@ export interface RuntimeSessionAgentOptions {
   createPermission?: (workspace: Workspace) => PermissionEngine;
   rules?: readonly PermissionRule[];
   approvalTimeoutMs?: number;
+  /** Optional sink for engine-level permission audit events (allow/deny/approval). */
+  onPermissionAudit?: (event: PermissionAuditEvent) => void;
   environment?: EnvironmentInput;
   eventSink?: (event: AgentEvent) => void;
   onDiagnostic?: (diagnostic: SessionAgentDiagnostic) => void;
@@ -197,6 +203,9 @@ export function createRuntimeSessionAgent(options: RuntimeSessionAgentOptions): 
           ...(options.rules !== undefined ? { rules: options.rules } : {}),
           ...(options.approvalTimeoutMs !== undefined
             ? { approvalTimeoutMs: options.approvalTimeoutMs }
+            : {}),
+          ...(options.onPermissionAudit !== undefined
+            ? { audit: options.onPermissionAudit }
             : {}),
           clock,
         });

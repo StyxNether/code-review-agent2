@@ -242,6 +242,7 @@ describe('runtime composition helpers (Design §3.1/§12.1)', () => {
         modelRef: model.modelRef,
         permissionMode: 'auto',
       });
+      const audits: Array<{ type: string; data: Record<string, unknown> }> = [];
       const { agent, permission } = createRuntimeSessionAgent({
         sessionId: session.id,
         storage,
@@ -254,6 +255,7 @@ describe('runtime composition helpers (Design §3.1/§12.1)', () => {
         projectId: session.workspaceId,
         rules: [{ tools: ['write_file'], effect: 'allow', scope: 'global' }],
         approvalTimeoutMs: 4321,
+        onPermissionAudit: (event) => audits.push(event),
         maxRounds: 1,
       });
       const decision = permission.evaluate({
@@ -263,6 +265,9 @@ describe('runtime composition helpers (Design §3.1/§12.1)', () => {
         mode: 'ask',
       });
       expect(decision.effect).toBe('allow');
+      expect(
+        audits.some((event) => event.type === 'permission.allowed' && event.data.tool === 'write_file'),
+      ).toBe(true);
       const approval = permission.requestApproval(
         {
           sessionId: session.id,
@@ -279,6 +284,9 @@ describe('runtime composition helpers (Design §3.1/§12.1)', () => {
       expect(result.finishReason).toBe('max_rounds');
       expect(result.text).toBe('收尾完成');
       expect(model.calls).toHaveLength(2);
+      expect(
+        audits.some((event) => event.type === 'permission.allowed' && event.data.tool === 'read_file'),
+      ).toBe(true);
 
       const custom = createPermissionEngine({ store: storage.approvals, workspace: ws.workspace });
       const overridden = createRuntimeSessionAgent({

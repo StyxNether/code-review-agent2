@@ -5,6 +5,8 @@ export interface RuleMatchContext {
   tool: string;
   kind: ToolKind;
   command?: string;
+  /** True when the command contains unparseable shell constructs. */
+  commandUnparseable?: boolean;
   relativePath?: string;
   outsideWorkspace: boolean;
   credential: boolean;
@@ -26,18 +28,25 @@ export function globToRegExp(pattern: string, caseInsensitive = false): RegExp {
 }
 
 /**
- * Command patterns match the whole normalized command. `*` spans spaces
- * within a single shell segment but never crosses shell operators (`;`, `&`,
- * `|`, newlines), so `pnpm test*` cannot match `pnpm test; rm -rf src`.
+ * Command patterns match the whole normalized command. Exact patterns compare
+ * literally after whitespace normalization. Wildcards (`*`, `**`, `?`) span
+ * spaces within a single shell segment but never cross shell operators,
+ * substitutions, redirects or newlines (`; & | < > $ ( ) \` \r \n`), so
+ * `pnpm test*` cannot match `pnpm test; rm -rf src`, `pnpm test $(...)`,
+ * `pnpm test > out.txt` or a newline-separated compound command.
  */
 export function matchCommandPattern(pattern: string, command: string): boolean {
   const normalizedPattern = normalizeCommand(pattern);
   const normalizedCommand = normalizeCommand(command);
+  if (!/[*?]/.test(normalizedPattern)) {
+    return normalizedPattern === normalizedCommand;
+  }
+  const segmentChar = '[^;&|<>`$()\\r\\n]';
   const source = escapeRegex(normalizedPattern)
     .replace(/\*\*/g, '\u0000')
-    .replace(/\*/g, '[^;&|\\n]*')
-    .replace(/\?/g, '[^;&|\\n]')
-    .replace(/\u0000/g, '[^;&|\\n]*');
+    .replace(/\*/g, `${segmentChar}*`)
+    .replace(/\?/g, segmentChar)
+    .replace(/\u0000/g, `${segmentChar}*`);
   return new RegExp(`^${source}$`).test(normalizedCommand);
 }
 
@@ -74,6 +83,14 @@ export function ruleMatches(rule: PermissionRule, context: RuleMatchContext): bo
       (tool) => tool === '*' || tool === context.tool || tool === context.kind,
     );
     if (!toolMatch) {
+      return false;
+    }
+  }
+  if (context.commandUnparseable === true && rule.effect === 'allow') {
+    // Unparseable commands may only be auto-allowed by an explicit exact
+    // command pattern (same literal command the user approved), never by
+    // wildcard or tool-wide allow rules.
+    if (rule.commandPattern === undefined || /[*?]/.test(rule.commandPattern)) {
       return false;
     }
   }
