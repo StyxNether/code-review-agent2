@@ -400,7 +400,7 @@ interface Approval {
 - 审批请求会阻塞对应工具调用；用户取消 Run 时 pending approvals → cancelled；超时（默认 10 分钟，可配）→ expired 并回传模型“审批超时”。
 - 审批决定体 `{allow, scope: 'once'|'session_pattern', reason?}`；已处理（非 pending）的审批再次决定返回 409（见 §12.2）。
 - 审批 `preview` 与事件/审计记录中的凭证类值必须掩码脱敏；模型审批仅展示掩码（本系统默认不审批 key 输入，key 走配置）。
-- diff 预览：`write_file`（按新文件内容）与 `edit_file`（按 `old_string` → `new_string` 片段）由 `diff` 库生成标准 unified diff（`---`/`+++` 头与 `@@` hunk，覆盖新增、编辑、删除行与无末尾换行），超长预览按 4000 字符上限硬截断（避免拆分 UTF-16 代理对，保留边界行部分内容）并标注 `…[preview truncated]`；`apply_patch` 展示补丁原文。
+- diff 预览：`write_file`（按新文件内容）与 `edit_file`（按 `old_string` → `new_string` 片段）仅在权限判定需要创建审批（`effect === 'ask'`）时由 `diff` 库生成标准 unified diff（`---`/`+++` 头与 `@@` hunk，覆盖新增、编辑、删除行与无末尾换行，保留 `\ No newline at end of file` 标记；带超时上限；输入超过 256 KiB 或 2000 行时跳过 diff 并提示“变更内容过大，已省略预览”），超长预览按 4000 字符上限硬截断（避免拆分 UTF-16 代理对，保留边界行部分内容）并标注 `…[preview truncated]`；`apply_patch` 展示补丁原文。
 
 ## 8. 上下文工程与缓存
 
@@ -438,7 +438,7 @@ interface Approval {
 ### 8.3 缓存命中率与观测
 
 - 每次 LLM 调用落 `call_usage` 行与 `usage.updated` 事件：model、input/output tokens、cached tokens、cacheHitRate、`staticPrefixFingerprint`、`requestPrefixFingerprint`、`contextEpoch`、durationMs、finishReason、toolCallCount。
-- Session/Run 报表聚合：累计 tokens、平均/加权缓存命中率（`sum(cached)/sum(input)`，仅计有 cached 数据的调用）、按模型拆分。
+- Session/Run 报表聚合：累计 tokens、平均/加权缓存命中率（`sum(cached)/sum(cachedInput)`，仅计有 cached 数据的调用；汇总摘要携带可选 `cachedInputTokens` 作为该权重，合并重试/逐文件结果时保持口径一致，旧摘要缺省时按既有命中率回推）、按模型拆分。
 - UI 在会话顶部/用量面板显示；测试用 fake usage 锁定解析与聚合口径。
 
 ## 9. 记忆系统（H1）
@@ -581,7 +581,7 @@ interface MemoryEntry {
 ### 11.2 会话生命周期
 
 - 新建/选择 workspace；会话标题可自动生成/重命名；会话列表/搜索/归档/删除（删除确认后级联清理该会话 DB 行与磁盘 artifacts）。
-- 会话删除的 artifacts 清理：在 DB 事务内先收集该会话引用的 artifact 路径（`file_snapshots.backup_path`、`patch_journal` 的恢复日志与 entries `backupPath`、`reviews.report_path`）并删除会话相关表/会话行；**仅在 DB 删除成功后**清理磁盘文件——本会话工具输出目录 `<dataDir>/artifacts/<sessionId>/`（仅当 `sessionId` 通过安全标识白名单且与安全文件片段一致时）、`artifacts/snapshots/`、`artifacts/patch-journals/`、`artifacts/reviews/` 下的对应直接子文件（词法 + realpath 严格包含、不跟随符号链接/联接点、跳过缺失与伪造路径）；DB 删除失败/回滚时不触碰任何文件；清理为 best-effort（错误经诊断回调上报：server 写 logger、CLI 写 stderr 警告，且诊断回调异常被隔离，不回滚已提交的 DB 删除），不影响其它会话、工作区或数据目录外文件。
+- 会话删除的 artifacts 清理：在 DB 事务内先收集该会话引用的 artifact 路径（`file_snapshots.backup_path`、`patch_journal` 的恢复日志与 entries `backupPath`、`reviews.report_path`）并删除会话相关表/会话行；**仅在 DB 删除成功后**清理磁盘文件——本会话工具输出目录 `<dataDir>/artifacts/<sessionId>/`（仅当 `sessionId` 通过安全标识白名单且与安全文件片段一致时）、`artifacts/snapshots/`、`artifacts/patch-journals/`、`artifacts/reviews/` 下的对应直接子文件（词法 + realpath 严格包含、不跟随符号链接/联接点、跳过缺失与伪造路径）；DB 删除失败/回滚时不触碰任何文件；清理为 best-effort（错误经 `CoreOptions.onArtifactCleanupError` 诊断回调上报：server 写 logger、CLI 写 stderr 警告，且诊断回调异常被隔离，不回滚已提交的 DB 删除），不影响其它会话、工作区或数据目录外文件。
 - 模型切换：`PATCH /api/sessions/:id` 接受 `modelRef`，**保留历史**，发 `session.model_changed` 事件，并按目标模型的 `context_window`（显式 `CRA2_MAX_CONTEXT_TOKENS` 为上限；显式会话覆盖仍优先）动态重估有效上下文预算（`reEvaluatedBudget` 按切换前后有效预算比较；不再把全局预算快照写死到会话字段，迁移 v6 清空旧版自动写入的 `sessions.max_context_tokens`；必要时在下一次调用前触发压缩），不重写旧消息。
 - 自动保留：每次消息/事件写入即持久化；进程重启后可恢复未完成 run（标记 `interrupted`，不自动重发请求）；pending approvals 按过期/取消处理（不自动放行）。服务运行期间（数据目录存在存活 `server.lock`）CLI 只读命令（`cra2 sessions`、`cra2 review`）不会执行启动恢复，避免破坏活动 run 与待审批；无存活服务时 CLI 打开存储仍正常执行恢复（见 §14）。
 - Undo：作废上一个 turn（逻辑提示词视图跳过该 turn 消息 + 追加 `turn.undone` 事件）；若逻辑前缀变化则发 `cache.prefix_changed`（`reason='undo'`）；该 turn 的文件变更按 `file_snapshots` 恢复（需确认）；不物理删除历史与事件。
@@ -762,9 +762,9 @@ interface EphemeralEvent<T = unknown> {
 - **审查与 CLI 专项**：单一 `ReviewResult` 渲染 md/json、校验重试一次、`--per-file`、默认静态/`--allow-exec`、headless 审批 DENY、审查根与 POSIX 相对化、无配置退出 2；`cra2 uninstall` 默认确认值/运行服务拒绝/只清登记变量（临时目录测试）。
 - **API/SSE 专项**：durable seq 事务与唯一约束、`Last-Event-ID` 只重放 durable、ephemeral 无 seq；`clientMessageId` 幂等与 409、审批已处理 409、`PUT /api/config` key 语义、`PATCH /api/sessions/:id` 模型切换；onboarding bootstrap 标记；`POST /api/config/provider-models` 契约（模型目录查询、未知 provider/无 key/上游失败 envelope 与掩码）；`GET /api/sessions/:id/artifacts/:toolCallId` 契约（Bearer/cookie 认证、401、字符白名单与路径穿越/点段拒绝、跨会话隔离、不存在/不存在会话 404、大小上限 413、二进制/无效 UTF-8 422、错误 envelope 与响应不泄露服务器绝对路径、真实截断工具输出可读）。
 - **模型目录与预设回归专项**：`listProviderModels` 假 HTTP（成功/401/5xx/超时/取消/畸形响应/密钥掩码，无真实网络）；9 个内置预设各取代表模型断言 `thinking`/`temperature`/`max_tokens`/`context_window` 的解析与请求体。
-- **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、Markdown 代码块本地高亮（token 类名、未知语言纯文本回退、代码内脚本不执行）、聊天内联代码与审查 findings 文件链接跳转（目标行/范围高亮与滚动、不存在文件/凭证路径/无工作区可读提示）、截断工具输出的完整输出预览弹窗（截断预览、焦点、Escape 关闭）与 Blob 下载（`<toolCallId>.txt`）且页面不出现服务器绝对路径、右面板折叠与 `localStorage` 持久化/键盘切换（窄屏默认抽屉且不挤压主区，390×844 与 800×600 无横向滚动、发送与回复可用）、审批弹窗焦点陷阱/`aria-labelledby`/Escape 关闭与焦点返回到重开控件、审查页、设置、会话导出；Windows 可运行。
+- **Playwright**：启动真实本地服务 + 假 LLM fixture 模式（或可注入 mock provider）→ 验证首次引导（无配置时；其余用例按需通过 API 自建配置/工作区，可独立与乱序运行）、发送消息、流式回答、模型切换、工具卡片、审批（允许/拒绝）、写入 diff、Markdown 代码块本地高亮（token 类名、未知语言纯文本回退、代码内脚本不执行）、聊天内联代码与审查 findings 文件链接跳转（目标行/范围高亮与滚动、窗口裁剪/超 EOF 的 `file-notice` 提示、无行号路径加载、不存在文件/凭证路径/无工作区可读提示）、截断工具输出的完整输出预览弹窗（截断预览、Tab/Shift+Tab 焦点陷阱、Escape 关闭）与 Blob 下载（弹窗与卡片层 `<toolCallId>.txt`、下载失败可读错误与按钮恢复）且页面不出现服务器绝对路径、重叠预览/审批模态仅顶层响应 Escape/Tab、文件页切换工作区/会话时丢弃陈旧响应及树/变更错误 `role=alert`、右面板折叠与 `localStorage` 持久化/键盘切换（窄屏默认抽屉且不挤压主区，390×844 与 800×600 无横向滚动、发送与回复可用）、审批弹窗焦点陷阱/`aria-labelledby`/Escape 关闭与焦点返回到重开控件、审查页、设置、会话导出；Windows 可运行。
 - **评测（eval）**：`cra2 eval` 读取 `eval/cases/*.json`（严格校验的声明式用例：任务、内联输入文件、脚本化模型响应、预期断言：JSON 结构、文件变更、findings 命中；trace 检查：工具调用约束、模型调用上限/无重复循环、审批请求/允许/拒绝与 headless 自动拒绝、max_rounds 收尾前缀事件与收尾调用禁用工具、关键提示消息内容、模型调用内容、逐文件独立会话数；契约：ReviewResult 严格 schema 与单一结果渲染、durable 事件 envelope/payload schema、tool.started/completed 一一配对；成本/缓存：tokens、cached tokens（未知不写 0）、cacheHitRate、耗时）；用真实 core + 确定性脚本化假模型执行，评测框架不发起网络请求（用例为可信配置，review 输入路径限制在临时工作区内；`request.allowExec` 仅用于 review 用例（默认 false），开启后按 `permissionMode`/headless 规则在临时工作区执行命令；agent 用例使用完整工具集（不读取 `allowExec`），命令受 `permissionMode`/`headless`/`approvalPolicy` 约束，cwd 限定临时工作区）；每用例默认 30s 超时中止；输出 JSON/Markdown 报告，失败用例退出码 1，用例文件/参数/重复 id 错误退出码 2；LLM Rubric 仅作可选非 CI 工具（v1 未接入）。
-- **代码卫生门禁**：ESLint 采用 typescript-eslint `recommendedTypeChecked` + `projectService`（覆盖各包 `src`/`test` 与 e2e；`no-floating-promises`/`no-misused-promises`/`await-thenable` 等类型感知规则要求 0 error/0 warning）；测试临时目录由各测试文件在 `afterAll` 自清理（共享 staging root 空后移除；e2e fixture home 由 Playwright `globalTeardown` 回收并在 fixture 启动时清扫旧目录），重复运行不残留累积。
+- **代码卫生门禁**：ESLint 采用 typescript-eslint `recommendedTypeChecked` + `projectService`（覆盖各包 `src`/`test` 与 e2e 下 `.ts`；e2e fixture `.mjs` 纳入非类型感知推荐规则与 `e2e/tsconfig.json` 的 `allowJs` 检查；`no-floating-promises`/`no-misused-promises`/`await-thenable` 等规则要求 0 error/0 warning）；测试临时目录由各测试文件在 `afterAll` 自清理（共享 staging root 空后移除；e2e fixture home 与带 PID 的 `cra2-e2e-ws-*` 工作区目录由 Playwright `globalTeardown` 回收并在 fixture 启动时按同一白名单清扫死进程/超龄旧目录），重复运行不残留累积。
 - 质量门禁：`pnpm -r typecheck`、`pnpm -r lint`、`pnpm -r test` 全绿；禁止空测试集；提交前自测。
 - **pnpm 原生依赖构建**：pnpm 11 默认不执行依赖构建脚本；须在 `pnpm-workspace.yaml` 显式允许 `better-sqlite3`、`@vscode/ripgrep` 等原生依赖（pnpm 11 实际配置键为 `allowBuilds`，对应旧版 `onlyBuiltDependencies`），否则安装后二进制不可用；干净安装（`pnpm install --frozen-lockfile`）与构建演练已验证。
 
@@ -835,6 +835,8 @@ interface CoreOptions {
   envWriter?: EnvVarWriterPort;               // 可选：OS 级环境变量持久化端口（server/CLI 注入）
   recoverOnOpen?: boolean;                    // 打开存储时是否执行启动恢复（默认 true；服务存活时 CLI 传 false）
   storage?: SqliteStorageFactory;             // 可选：注入自定义存储适配器（默认 createStorage；H2 可传自己的实现）
+  onArtifactCleanupError?: (info: { sessionId: string; path: string; error: unknown }) => void;
+  // 可选：会话删除后 artifacts 清理失败的诊断回调（H1 server/CLI 用于上报清理失败；不影响删除结果）
 }
 
 interface CoreRuntime {

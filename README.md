@@ -181,7 +181,7 @@ pnpm test:e2e                    # Playwright 关键路径（使用本机 Chrome
 pnpm cra2 eval                   # 离线评测用例（假模型，不联网）
 ```
 
-测试内禁止真实网络调用（LLM 一律 mock；评测仅使用脚本化模型）；测试临时目录由各测试文件自清理（e2e fixture home 由 Playwright `globalTeardown` 回收；重复运行不累积）。`pnpm lint` 使用 typescript-eslint 类型感知规则（`recommendedTypeChecked` + `projectService`，覆盖各包 `src`/`test` 与 e2e；含 `no-floating-promises`/`no-misused-promises`，要求 0 error/0 warning，脚本带 `--max-warnings 0`）。pnpm 11 的原生依赖构建许可在 `pnpm-workspace.yaml` 的 `allowBuilds`（等价于 `onlyBuiltDependencies`）中显式允许 `better-sqlite3`、`@vscode/ripgrep`，干净安装后原生二进制可直接工作。本地开发辅助文档不随仓库分发（不入库）。
+测试内禁止真实网络调用（LLM 一律 mock；评测仅使用脚本化模型）；测试临时目录由各测试文件自清理（e2e fixture home 与带 PID 的 `cra2-e2e-ws-*` 工作区目录由 Playwright `globalTeardown` 与 fixture 启动清扫按同一白名单回收；重复运行不累积）。`pnpm lint` 使用 typescript-eslint 类型感知规则（`recommendedTypeChecked` + `projectService`，覆盖各包 `src`/`test` 与 e2e 下 `.ts`；e2e fixture `.mjs` 纳入推荐规则与 `e2e/tsconfig.json` 的 `allowJs` 检查；含 `no-floating-promises`/`no-misused-promises`，要求 0 error/0 warning，脚本带 `--max-warnings 0`）。pnpm 11 的原生依赖构建许可在 `pnpm-workspace.yaml` 的 `allowBuilds`（等价于 `onlyBuiltDependencies`）中显式允许 `better-sqlite3`、`@vscode/ripgrep`，干净安装后原生二进制可直接工作。本地开发辅助文档不随仓库分发（不入库）。
 
 ## 路线图
 
