@@ -10,9 +10,43 @@ import {
   writeValidModels,
 } from './helpers.js';
 import { createServer, type ServerApp } from '../src/index.js';
+import { createServerApp } from '../src/app.js';
 
 interface ErrorEnvelopeShape {
   error: { code: string; message: string; details?: Record<string, unknown> };
+}
+
+/** OpenAI-compatible SSE completion used by fake-fetch end-to-end review tests. */
+function reviewStreamResponse(reviewJson: string): Response {
+  const encoder = new TextEncoder();
+  const chunks = [
+    `data: ${JSON.stringify({
+      id: 'chatcmpl-review',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: 'review-model',
+      choices: [
+        { index: 0, delta: { role: 'assistant', content: reviewJson }, finish_reason: null },
+      ],
+    })}\n\n`,
+    `data: ${JSON.stringify({
+      id: 'chatcmpl-review',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: 'review-model',
+      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+    })}\n\n`,
+    'data: [DONE]\n\n',
+  ];
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
 }
 
 async function createWorkspaceAndSession(
@@ -412,6 +446,11 @@ describe('workspaces, sessions and files', () => {
       await writeValidModels(t.server);
       writeFileSync(path.join(t.workspaceDir, 'sample.txt'), 'hello\nworld\n');
       writeFileSync(path.join(t.workspaceDir, '.env'), 'SECRET=sk-should-not-leak-123456\n');
+      writeFileSync(path.join(t.workspaceDir, 'cert.pem'), 'PEMDATA\n');
+      mkdirSync(path.join(t.workspaceDir, '.ssh'), { recursive: true });
+      writeFileSync(path.join(t.workspaceDir, '.ssh', 'id_rsa'), 'PRIVATE KEY DATA\n');
+      mkdirSync(path.join(t.workspaceDir, '.cra2'), { recursive: true });
+      writeFileSync(path.join(t.workspaceDir, '.cra2', 'models.json'), '{"api_key":"sk-hidden"}\n');
 
       const missing = await api(t.server, '/api/workspaces', {
         method: 'POST',
@@ -446,6 +485,24 @@ describe('workspaces, sessions and files', () => {
       const treeBody = await jsonOf<{ tree: string; depth: number; truncated: boolean }>(tree);
       expect(treeBody.tree).toContain('sample.txt');
       expect(treeBody.depth).toBe(2);
+      expect(treeBody.tree).not.toContain('.env');
+      expect(treeBody.tree).not.toContain('.ssh');
+      expect(treeBody.tree).not.toContain('id_rsa');
+      expect(treeBody.tree).not.toContain('cert.pem');
+      expect(treeBody.tree).not.toContain('.cra2');
+      expect(treeBody.tree).not.toContain('models.json');
+
+      const credentialTree = await api(
+        t.server,
+        `/api/workspaces/${workspaceId}/files/tree?path=.ssh&depth=2`,
+      );
+      expect(credentialTree.status).toBe(403);
+      expect((await jsonOf<ErrorEnvelopeShape>(credentialTree)).error.code).toBe('credential_path');
+      const deniedTree = await api(
+        t.server,
+        `/api/workspaces/${workspaceId}/files/tree?path=.cra2&depth=1`,
+      );
+      expect(deniedTree.status).toBe(403);
 
       const emptyPathTree = await api(t.server, `/api/workspaces/${workspaceId}/files/tree?path=`);
       expect(emptyPathTree.status).toBe(200);
@@ -601,6 +658,124 @@ describe('workspaces, sessions and files', () => {
       await t.cleanup();
     }
   });
+
+  it('rejects permission mode changes while a run is active', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const t = await createTestServer({ steps: [{ kind: 'wait', promise: gate }] });
+    try {
+      await writeValidModels(t.server);
+      const { sessionId } = await createWorkspaceAndSession(t.server, t.workspaceDir, {
+        permissionMode: 'full',
+      });
+      const send = await api(t.server, `/api/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        json: { text: '长任务' },
+      });
+      expect(send.status).toBe(202);
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const detail = await jsonOf<{ runs: Array<{ status: string }> }>(
+          await api(t.server, `/api/sessions/${sessionId}`),
+        );
+        if (detail.runs.some((run) => run.status === 'running')) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const patch = await api(t.server, `/api/sessions/${sessionId}`, {
+        method: 'PATCH',
+        json: { permissionMode: 'ask' },
+      });
+      expect(patch.status).toBe(409);
+      expect((await jsonOf<ErrorEnvelopeShape>(patch)).error.code).toBe('run_active');
+      const after = await jsonOf<{ session: { permissionMode: string } }>(
+        await api(t.server, `/api/sessions/${sessionId}`),
+      );
+      expect(after.session.permissionMode).toBe('full');
+      const events = await jsonOf<{ events: Array<{ type: string }> }>(
+        await api(t.server, `/api/sessions/${sessionId}/events?after=0`),
+      );
+      expect(events.events.some((event) => event.type === 'permission.mode_changed')).toBe(false);
+      await api(t.server, `/api/sessions/${sessionId}/cancel`, { method: 'POST', json: {} });
+      release();
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const detail = await jsonOf<{ runs: Array<{ status: string }> }>(
+          await api(t.server, `/api/sessions/${sessionId}`),
+        );
+        if (!detail.runs.some((run) => run.status === 'running')) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    } finally {
+      release();
+      await t.cleanup();
+    }
+  });
+
+  it('logs structured permission audit decisions for allow and deny', async () => {
+    const logs: string[] = [];
+    const model = new ScriptedServerModel([
+      {
+        kind: 'tool',
+        toolCalls: [
+          { id: 'call_read', name: 'read_file', args: { path: 'sample.txt' } },
+          { id: 'call_deny', name: 'run_command', args: { command: 'sudo rm -rf /', purpose: 'deny audit' } },
+        ],
+      },
+      { kind: 'text', text: '完成' },
+    ]);
+    const t = await createTestServer({
+      model,
+      extraOptions: {
+        logger: {
+          info: (message) => logs.push(message),
+          error: () => undefined,
+        },
+      },
+    });
+    try {
+      await writeValidModels(t.server);
+      writeFileSync(path.join(t.workspaceDir, 'sample.txt'), 'hello\n');
+      const { sessionId } = await createWorkspaceAndSession(t.server, t.workspaceDir, {
+        permissionMode: 'auto',
+      });
+      const send = await api(t.server, `/api/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        json: { text: '检查权限审计' },
+      });
+      expect(send.status).toBe(202);
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const detail = await jsonOf<{ runs: Array<{ status: string }> }>(
+          await api(t.server, `/api/sessions/${sessionId}`),
+        );
+        if (detail.runs.length > 0 && detail.runs.every((run) => run.status !== 'running')) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(
+        logs.some(
+          (line) =>
+            line.includes('权限审计 allow') &&
+            line.includes('tool=read_file') &&
+            line.includes('risk=low'),
+        ),
+      ).toBe(true);
+      expect(
+        logs.some(
+          (line) =>
+            line.includes('权限审计 deny') &&
+            line.includes('tool=run_command') &&
+            line.includes('risk=forbidden'),
+        ),
+      ).toBe(true);
+    } finally {
+      await t.cleanup();
+    }
+  });
 });
 
 describe('per-model context budget linkage', () => {
@@ -695,6 +870,100 @@ describe('per-model context budget linkage', () => {
 });
 
 describe('memory and usage endpoints', () => {
+  it('expires TTL memories on memory API reads so stale entries never stay active', async () => {
+    let now = new Date('2026-01-01T00:00:00.000Z');
+    const t = await createTestServer({
+      extraOptions: {
+        clock: () => now,
+        logger: { info: () => undefined, error: () => undefined },
+      },
+    });
+    try {
+      const created = await api(t.server, '/api/memory', {
+        method: 'POST',
+        json: {
+          scope: 'user',
+          kind: 'episodic',
+          content: '一分钟后过期的临时偏好',
+          evidence: ['测试'],
+          ttl: 60,
+        },
+      });
+      expect(created.status).toBe(201);
+      const createdBody = await jsonOf<{ memory: { id: string; status: string; validUntil?: string } }>(
+        created,
+      );
+      expect(createdBody.memory.status).toBe('active');
+      expect(createdBody.memory.validUntil).toBe('2026-01-01T00:01:00.000Z');
+      const memoryId = createdBody.memory.id;
+
+      now = new Date('2026-01-01T00:01:01.000Z');
+      const list = await jsonOf<{ memories: Array<{ id: string; status: string }> }>(
+        await api(t.server, '/api/memory?scope=user'),
+      );
+      expect(list.memories.find((entry) => entry.id === memoryId)?.status).toBe('expired');
+
+      const detail = await jsonOf<{
+        memory: { status: string };
+        events: Array<{ action: string }>;
+      }>(await api(t.server, `/api/memory/${memoryId}`));
+      expect(detail.memory.status).toBe('expired');
+      expect(detail.events.some((event) => event.action === 'expired')).toBe(true);
+
+      const search = await jsonOf<{ entries: Array<{ id: string }> }>(
+        await api(t.server, '/api/memory/search?q=临时偏好'),
+      );
+      expect(search.entries.some((entry) => entry.id === memoryId)).toBe(false);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it('sweeps due TTL memories during server startup before serving requests', async () => {
+    const { root, appHome } = createTempRoot('cra2-memory-startup-');
+    let now = new Date('2026-01-01T00:00:00.000Z');
+    const quietLogger = { info: () => undefined, error: () => undefined };
+    let handle = await createServerApp({
+      appHome,
+      env: { HOME: root },
+      clock: () => now,
+      token: 'test-token',
+      logger: quietLogger,
+    });
+    try {
+      const created = await handle.ctx.memory.remember(
+        {
+          scope: 'user',
+          kind: 'episodic',
+          content: '启动时到期的临时记忆',
+          evidence: ['测试'],
+          ttl: 30,
+        },
+        { origin: 'user', source: 'user' },
+      );
+      expect(handle.ctx.memory.getMemory(created.entry.id)?.status).toBe('active');
+      await handle.close();
+
+      now = new Date('2026-01-01T00:00:31.000Z');
+      handle = await createServerApp({
+        appHome,
+        env: { HOME: root },
+        clock: () => now,
+        token: 'test-token',
+        logger: quietLogger,
+      });
+      expect(handle.ctx.memory.getMemory(created.entry.id)?.status).toBe('expired');
+      expect(
+        handle.ctx.memory
+          .listEvents({ memoryId: created.entry.id })
+          .some((event) => event.action === 'expired'),
+      ).toBe(true);
+    } finally {
+      await handle.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('supports memory CRUD, search, soft delete and quarantine confirmation', async () => {
     const t = await createTestServer();
     try {
@@ -739,10 +1008,15 @@ describe('memory and usage endpoints', () => {
         json: { content: '项目统一使用 pnpm 管理依赖', importance: 0.9 },
       });
       expect(patched.status).toBe(200);
-      expect((await jsonOf<{ memory: { content: string; importance: number } }>(patched)).memory).toMatchObject({
+      const patchedBody = await jsonOf<{
+        memory: { content: string; importance: number };
+        mirrorStale: boolean;
+      }>(patched);
+      expect(patchedBody.memory).toMatchObject({
         content: '项目统一使用 pnpm 管理依赖',
         importance: 0.9,
       });
+      expect(patchedBody.mirrorStale).toBe(false);
 
       const projectMissing = await jsonOf<{ memories: unknown[] }>(
         await api(t.server, '/api/memory?scope=project'),
@@ -780,7 +1054,9 @@ describe('memory and usage endpoints', () => {
 
       const deleted = await api(t.server, `/api/memory/${memoryId}`, { method: 'DELETE' });
       expect(deleted.status).toBe(200);
-      expect((await jsonOf<{ memory: { deletedAt?: string } }>(deleted)).memory.deletedAt).toBeTruthy();
+      const deletedBody = await jsonOf<{ memory: { deletedAt?: string }; mirrorStale: boolean }>(deleted);
+      expect(deletedBody.memory.deletedAt).toBeTruthy();
+      expect(deletedBody.mirrorStale).toBe(false);
       const afterDelete = await jsonOf<{ memories: Array<{ id: string }> }>(
         await api(t.server, '/api/memory?scope=user'),
       );
@@ -1177,10 +1453,117 @@ describe('reviews endpoints', () => {
       const exportText = await exported.text();
       expect(exportText).toContain('可能除以零');
 
+      // Review sessions are read-only in chat: reject before creating a run.
+      const chatOnReview = await api(t.server, `/api/sessions/${body.review.sessionId}/messages`, {
+        method: 'POST',
+        json: { text: '继续这个审查会话' },
+      });
+      expect(chatOnReview.status).toBe(409);
+      expect((await jsonOf<ErrorEnvelopeShape>(chatOnReview)).error.code).toBe(
+        'review_session_read_only',
+      );
+
       // Reference to an unused import guard for existsSync (kept for temp paths).
       expect(existsSync(path.join(t.workspaceDir, 'buggy.py'))).toBe(true);
     } finally {
       await t.cleanup();
+    }
+  });
+
+  it('resolves the review default model after onboarding and runtime default switches', async () => {
+    const { root, appHome, workspaceDir } = createTempRoot('cra2-review-model-');
+    const reviewJson = JSON.stringify({
+      files: [{ file: 'buggy.py', findings: [], summary: 'ok' }],
+      summary: '整体摘要',
+    });
+    const requestedUrls: string[] = [];
+    const fetchStub: typeof fetch = async (input) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+      return reviewStreamResponse(reviewJson);
+    };
+    const server = await createServer({
+      appHome,
+      env: { HOME: root },
+      fetch: fetchStub,
+      token: 'test-token',
+      heartbeatMs: 60_000,
+    });
+    try {
+      writeFileSync(path.join(workspaceDir, 'buggy.py'), 'print(1)\n');
+      const workspaceResponse = await api(server, '/api/workspaces', {
+        method: 'POST',
+        json: { path: workspaceDir },
+      });
+      expect(workspaceResponse.status).toBe(201);
+      const workspaceId = (await jsonOf<{ workspace: { id: string } }>(workspaceResponse)).workspace.id;
+      const kimiProvider = {
+        name: 'Kimi',
+        base_url: 'https://api.moonshot.cn/v1',
+        models: ['kimi-k3'],
+        api_key: 'sk-test-kimi-key-123456',
+      };
+      const onboarding = await api(server, '/api/onboarding', {
+        method: 'POST',
+        json: {
+          provider: { preset_id: 'kimi', ...kimiProvider },
+          default: 'Kimi/kimi-k3',
+          api_key_storage: 'plain',
+        },
+      });
+      expect(onboarding.status).toBe(200);
+
+      const runReview = async (extra: Record<string, unknown> = {}): Promise<string> => {
+        const response = await api(server, '/api/reviews', {
+          method: 'POST',
+          json: { workspaceId, paths: ['buggy.py'], ...extra },
+        });
+        if (response.status !== 200) {
+          throw new Error(`review failed: ${String(response.status)} ${await response.text()}`);
+        }
+        const body = await jsonOf<{ review: { sessionId: string } }>(response);
+        const detail = await jsonOf<{ session: { modelRef: string } }>(
+          await api(server, `/api/sessions/${body.review.sessionId}`),
+        );
+        return detail.session.modelRef;
+      };
+
+      // Onboarding-selected default is used without restarting the server.
+      expect(await runReview()).toBe('Kimi/kimi-k3');
+      expect(requestedUrls.at(-1)).toContain('api.moonshot.cn');
+
+      // A runtime default switch (removing the old provider) applies to later reviews.
+      const openaiProvider = {
+        name: 'OpenAI',
+        base_url: 'https://api.openai.com/v1',
+        models: ['gpt-6-astra'],
+        api_key: 'sk-test-openai-key-654321',
+      };
+      const switched = await api(server, '/api/config', {
+        method: 'PUT',
+        json: { models: { default: 'OpenAI/gpt-6-astra', providers: [openaiProvider] } },
+      });
+      expect(switched.status).toBe(200);
+      expect(await runReview()).toBe('OpenAI/gpt-6-astra');
+      expect(requestedUrls.at(-1)).toContain('api.openai.com');
+
+      // Explicit request.modelRef keeps priority over the current default.
+      const both = await api(server, '/api/config', {
+        method: 'PUT',
+        json: { models: { default: 'Kimi/kimi-k3', providers: [kimiProvider, openaiProvider] } },
+      });
+      expect(both.status).toBe(200);
+      expect(await runReview({ modelRef: 'OpenAI/gpt-6-astra' })).toBe('OpenAI/gpt-6-astra');
+      expect(requestedUrls.at(-1)).toContain('api.openai.com');
+      const invalid = await api(server, '/api/reviews', {
+        method: 'POST',
+        json: { workspaceId, paths: ['buggy.py'], modelRef: 'Missing/model' },
+      });
+      expect(invalid.status).toBe(422);
+      expect((await jsonOf<ErrorEnvelopeShape>(invalid)).error.code).toBe('model_unavailable');
+    } finally {
+      await server.close();
     }
   });
 });

@@ -10,6 +10,14 @@ export interface DurableWaiter {
   cancel(): void;
 }
 
+/** Rejection reason when `EventHub.waitForDurable` exceeds its timeout. */
+export class DurableWaitTimeoutError extends Error {
+  constructor(message = 'timeout waiting for durable event') {
+    super(message);
+    this.name = 'DurableWaitTimeoutError';
+  }
+}
+
 /** In-process pub/sub hub bridging core live events to SSE subscribers. */
 export class EventHub {
   private readonly listeners = new Map<string, Set<SseListener>>();
@@ -96,7 +104,7 @@ export class EventHub {
           return;
         }
         finish();
-        reject(new Error('timeout waiting for durable event'));
+        reject(new DurableWaitTimeoutError());
       }, timeoutMs);
       if (typeof (timer as { unref?: () => void }).unref === 'function') {
         (timer as unknown as { unref: () => void }).unref();

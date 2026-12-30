@@ -88,7 +88,10 @@ export function mapError(error: unknown): MappedError {
     const status =
       error.code === 'session_not_found'
         ? 404
-        : error.code === 'run_active' || error.code === 'approval_conflict' || error.code === 'cancelled'
+        : error.code === 'run_active' ||
+            error.code === 'approval_conflict' ||
+            error.code === 'cancelled' ||
+            error.code === 'review_session_read_only'
           ? 409
           : error.code === 'invalid_input'
             ? 422

@@ -83,6 +83,17 @@ function validateReviewModel(ctx: ServerContext, modelRef: string | undefined): 
 
 /** Review runner endpoints and memory management endpoints. */
 export function registerReviewAndMemoryRoutes(app: Hono, ctx: ServerContext): void {
+  /** On-demand TTL sweep so reads never report stale `active` entries. */
+  const expireDue = async (): Promise<void> => {
+    try {
+      const result = await ctx.memory.expireDue();
+      if (result.mirrorStale) {
+        ctx.logger.error('记忆 TTL 到期后 Markdown 镜像再生失败（已标记为陈旧）');
+      }
+    } catch (error) {
+      ctx.logger.error('记忆 TTL 到期扫描失败', error);
+    }
+  };
   app.post('/api/reviews', async (c: Context) => {
     const raw = await readJsonBody(c);
     const body = parseWith(ReviewCreateRequestSchema, raw, '审查参数不正确');
@@ -201,7 +212,8 @@ export function registerReviewAndMemoryRoutes(app: Hono, ctx: ServerContext): vo
     });
   });
 
-  app.get('/api/memory', (c: Context) => {
+  app.get('/api/memory', async (c: Context) => {
+    await expireDue();
     const scopeRaw = c.req.query('scope');
     let scope: ReturnType<typeof MemoryScopeSchema.parse> | 'all' = 'all';
     if (scopeRaw !== undefined && scopeRaw !== '') {
@@ -326,7 +338,8 @@ export function registerReviewAndMemoryRoutes(app: Hono, ctx: ServerContext): vo
     return c.json(response);
   });
 
-  app.get('/api/memory/:id', (c: Context) => {
+  app.get('/api/memory/:id', async (c: Context) => {
+    await expireDue();
     const id = requireParam(c, 'id');
     const memory = ctx.memory.getMemory(id);
     if (memory === undefined) {
@@ -349,12 +362,18 @@ export function registerReviewAndMemoryRoutes(app: Hono, ctx: ServerContext): vo
       ...(body.validUntil !== undefined ? { validUntil: body.validUntil } : {}),
     };
     const updated = await ctx.memory.updateMemory(id, patch, { actor: 'user' });
-    return c.json({ memory: updated });
+    if (updated.mirrorStale) {
+      ctx.logger.error(`记忆 ${id} 已更新，但 Markdown 镜像再生失败（已标记为陈旧）`);
+    }
+    return c.json({ memory: updated.entry, mirrorStale: updated.mirrorStale });
   });
 
   app.delete('/api/memory/:id', async (c: Context) => {
     const id = requireParam(c, 'id');
     const deleted = await ctx.memory.softDeleteMemory(id, { actor: 'user' });
-    return c.json({ memory: deleted });
+    if (deleted.mirrorStale) {
+      ctx.logger.error(`记忆 ${id} 已软删除，但 Markdown 镜像再生失败（已标记为陈旧）`);
+    }
+    return c.json({ memory: deleted.entry, mirrorStale: deleted.mirrorStale });
   });
 }

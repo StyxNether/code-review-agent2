@@ -62,6 +62,9 @@ function mapFileToolError(content: string): ApiError {
   if (message.includes('不存在')) {
     return new ApiError(404, 'path_not_found', message);
   }
+  if (message.includes('凭证')) {
+    return new ApiError(403, 'credential_path', message);
+  }
   if (message.includes('超出工作区') || message.includes('禁止')) {
     return new ApiError(403, 'path_denied', message);
   }

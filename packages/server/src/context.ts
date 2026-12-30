@@ -19,6 +19,7 @@ import {
   type CoreRuntime,
   type EnvInput,
   type MemoryService,
+  type PermissionAuditEvent,
   type PermissionEngine,
   type ReviewRunner,
   type SessionAgent,
@@ -153,6 +154,21 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
       },
     },
   });
+  const runMemoryExpiry = async (): Promise<void> => {
+    try {
+      const result = await memory.expireDue();
+      if (result.mirrorStale) {
+        logger.error('记忆 TTL 到期后 Markdown 镜像再生失败（已标记为陈旧）');
+      }
+    } catch (error) {
+      logger.error('记忆 TTL 到期扫描失败', error);
+    }
+  };
+  await runMemoryExpiry();
+  const memoryExpiryTimer = setInterval(() => {
+    void runMemoryExpiry();
+  }, 60_000);
+  memoryExpiryTimer.unref();
   const sessionMemoryExtractor = createSessionMemoryExtractor({
     sessions: storage.sessions,
     memory,
@@ -175,6 +191,33 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
   function createPermissionFor(workspace: Workspace): PermissionEngine {
     return core.permission({
       workspace,
+      // Engine-level allow/deny decisions are structured and masked before
+      // reaching the server logger; durable audit remains approval.* /
+      // permission.mode_changed / tool.* events.
+      audit: (event: PermissionAuditEvent) => {
+        if (event.type !== 'permission.allowed' && event.type !== 'permission.denied') {
+          return;
+        }
+        const data = event.data as {
+          tool?: unknown;
+          reason?: unknown;
+          risk?: { level?: unknown; reasons?: unknown };
+        };
+        const effect = event.type === 'permission.allowed' ? 'allow' : 'deny';
+        const tool = typeof data.tool === 'string' ? data.tool : '';
+        const riskLevel = typeof data.risk?.level === 'string' ? data.risk.level : '';
+        const reason = typeof data.reason === 'string' ? data.reason : '';
+        const reasons = Array.isArray(data.risk?.reasons)
+          ? data.risk.reasons
+              .filter((item): item is string => typeof item === 'string')
+              .join('；')
+          : '';
+        logger.info(
+          maskSecrets(
+            `权限审计 ${effect} session=${event.sessionId}${event.runId !== undefined ? ` run=${event.runId}` : ''} tool=${tool} risk=${riskLevel} reason=${reason}${reasons !== '' ? `（${reasons}）` : ''}`,
+          ),
+        );
+      },
       ...(options.permissionRules !== undefined ? { rules: options.permissionRules } : {}),
       ...(options.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: options.approvalTimeoutMs } : {}),
     });
@@ -251,7 +294,9 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
     config,
     llm: (session) => llmForSession(session),
     ...(settings.memory.enabled ? { memory } : {}),
-    modelRef: defaultModelRef(),
+    // Resolve the default per review run so onboarding or a later default
+    // model change is reflected without restarting the server.
+    modelRef: () => defaultModelRef(),
     createPermission: createPermissionFor,
     appHome,
     dataDir,
@@ -352,6 +397,7 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
   }
 
   async function close(): Promise<void> {
+    clearInterval(memoryExpiryTimer);
     for (const runtime of agents.values()) {
       try {
         runtime.agent.cancel('服务关闭');

@@ -24,7 +24,12 @@ import {
 import type { ServerContext } from '../context.js';
 import { ApiError } from '../errors.js';
 import { parseWith, readJsonBody, requireParam, requireWorkspaceRecord } from '../http.js';
-import { createDurableOrderer, formatDurableSse, formatEphemeralSse } from '../sse.js';
+import {
+  createDurableOrderer,
+  DurableWaitTimeoutError,
+  formatDurableSse,
+  formatEphemeralSse,
+} from '../sse.js';
 import {
   toEventEnvelope,
   toMessageDto,
@@ -64,6 +69,14 @@ function validateModelRef(ctx: ServerContext, modelRef: string): void {
     }
     throw error;
   }
+}
+
+function isReviewSession(ctx: ServerContext, sessionId: string): boolean {
+  // 每条消息发送前都需判定；只做轻量查询，避免构造完整 SessionDetail 与计算 changes diff。
+  return (
+    ctx.readModel.listReviews({ sessionId }).length > 0 ||
+    ctx.readModel.listRuns(sessionId).some((run) => run.kind === 'review')
+  );
 }
 
 function buildSessionDetail(ctx: ServerContext, sessionId: string): SessionDetailResponse {
@@ -144,6 +157,20 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
     if (body.modelRef !== undefined && body.modelRef !== session.modelRef) {
       validateModelRef(ctx, body.modelRef);
     }
+    if (body.permissionMode !== undefined && body.permissionMode !== session.permissionMode) {
+      // The active run captures its permission mode at start; reject mid-run
+      // mode changes instead of advertising a switch that would not apply.
+      if (
+        ctx.getAgent(sessionId)?.agent.getActiveRunId() !== undefined ||
+        ctx.readModel.findRunningRun(sessionId) !== undefined
+      ) {
+        throw new ApiError(
+          409,
+          'run_active',
+          '会话运行进行中，不能切换权限模式；请等待当前运行结束或先取消运行',
+        );
+      }
+    }
     const since = lastEventSeq(ctx, sessionId);
     let needsCompaction: boolean | undefined;
     try {
@@ -219,6 +246,13 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
     if (ctx.isSessionDeleting(sessionId)) {
       throw new ApiError(409, 'session_deleting', '会话正在删除，无法发送消息');
     }
+    if (isReviewSession(ctx, sessionId)) {
+      throw new ApiError(
+        409,
+        'review_session_read_only',
+        '该会话是代码审查会话（只读），不能在聊天中继续发送消息；请在审查页使用“一键进入修复会话”创建普通修复会话。',
+      );
+    }
 
     if (body.clientMessageId !== undefined) {
       const existing = ctx.readModel.getTurnByClientMessageId(sessionId, body.clientMessageId);
@@ -256,30 +290,33 @@ export function registerSessionRoutes(app: Hono, ctx: ServerContext): void {
       const message = error instanceof Error ? error.message : String(error);
       ctx.logger.error(`会话 ${sessionId} 运行异常: ${maskSecrets(message)}`);
     });
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<{ kind: 'timeout' }>((resolve) => {
-      timeoutHandle = setTimeout(() => resolve({ kind: 'timeout' }), 30_000);
-      if (typeof (timeoutHandle as { unref?: () => void }).unref === 'function') {
-        (timeoutHandle as unknown as { unref: () => void }).unref();
-      }
-    });
     type Outcome =
       | { kind: 'event'; event: Awaited<typeof waiter.promise> }
       | { kind: 'finished'; result: SessionRunResult }
       | { kind: 'failed'; error: unknown }
       | { kind: 'timeout' };
-    const outcome: Outcome = await Promise.race([
-      waiter.promise.then((event) => ({ kind: 'event' as const, event })),
-      runPromise.then(
-        (result) => ({ kind: 'finished' as const, result }),
-        (error: unknown) => ({ kind: 'failed' as const, error }),
-      ),
-      timeoutPromise,
-    ]);
-    if (timeoutHandle !== undefined) {
-      clearTimeout(timeoutHandle);
+    let outcome: Outcome;
+    try {
+      // The waiter owns the single 30s timeout; a second timer raced it with a
+      // generic rejection that mapped to internal_error before run_start_timeout.
+      outcome = await Promise.race([
+        waiter.promise.then(
+          (event) => ({ kind: 'event' as const, event }),
+          (error: unknown) => {
+            if (error instanceof DurableWaitTimeoutError) {
+              return { kind: 'timeout' as const };
+            }
+            throw error;
+          },
+        ),
+        runPromise.then(
+          (result) => ({ kind: 'finished' as const, result }),
+          (error: unknown) => ({ kind: 'failed' as const, error }),
+        ),
+      ]);
+    } finally {
+      waiter.cancel();
     }
-    waiter.cancel();
     if (outcome.kind === 'failed') {
       throw outcome.error;
     }
