@@ -100,6 +100,22 @@ describe('approval diff preview cost controls', () => {
       const aborted = await previewFor('line1\nline3');
       expect(aborted?.content).toBe('（变更内容过大，已省略预览）');
 
+      // Exactly 2000 newline-terminated lines still get a preview; 2001 lines do not.
+      diffSpy.mockClear();
+      const atLimit = await previewFor(`${Array.from({ length: 2000 }, (_, i) => `line ${String(i + 1)}`).join('\n')}\n`);
+      expect(atLimit?.content).toContain('--- timeout.txt');
+      expect(diffSpy).toHaveBeenCalledTimes(1);
+      diffSpy.mockClear();
+      const overLineLimit = await previewFor(`${Array.from({ length: 2001 }, (_, i) => `line ${String(i + 1)}`).join('\n')}\n`);
+      expect(overLineLimit?.content).toBe('（变更内容过大，已省略预览）');
+      expect(diffSpy).not.toHaveBeenCalled();
+
+      // The 256 KiB cap is measured in UTF-8 bytes, not UTF-16 code units.
+      diffSpy.mockClear();
+      const multibyteOversized = await previewFor('汉'.repeat(Math.floor((256 * 1024) / 3) + 1));
+      expect(multibyteOversized?.content).toBe('（变更内容过大，已省略预览）');
+      expect(diffSpy).not.toHaveBeenCalled();
+
       // Oversized inputs never reach the diff library.
       diffSpy.mockClear();
       const oversized = await previewFor('x'.repeat(256 * 1024 + 1));

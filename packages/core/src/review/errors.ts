@@ -131,6 +131,37 @@ export const REVIEW_FAILURE_PREFIX: Record<ReviewFailureClass, string> = {
   io_error: '审查执行失败',
 };
 
+export type ReviewReadFailureCode =
+  | 'unsupported_file'
+  | 'not_found'
+  | 'permission_denied'
+  | 'io_error';
+
+/**
+ * Maps `read_file`'s structured error text to a review error code. The file
+ * reader reports errors as human-readable `错误：…` text without a machine
+ * code, so keep every classification in this single helper.
+ */
+export function classifyReviewReadFailure(content: string): ReviewReadFailureCode {
+  const text = content.startsWith('错误：') ? content.slice('错误：'.length) : content;
+  if (/^(文件过大（|路径是目录|不支持读取|文件看起来是二进制|BOM 声明的编码|无法可靠判定文本编码|解码)/.test(text)) {
+    return 'unsupported_file';
+  }
+  if (text.startsWith('文件不存在：')) {
+    return 'not_found';
+  }
+  if (
+    text.startsWith('数据目录禁止访问') ||
+    text.startsWith('无法解析路径的真实路径') ||
+    text.startsWith('禁止访问') ||
+    text.startsWith('路径超出工作区范围：') ||
+    /^(无法读取文件信息：|读取文件失败：).*(EACCES|EPERM)/.test(text)
+  ) {
+    return 'permission_denied';
+  }
+  return 'io_error';
+}
+
 /** Review execution failure; CLI maps any ReviewError to exit code 2. */
 export class ReviewError extends Error {
   readonly code: ReviewErrorCode;

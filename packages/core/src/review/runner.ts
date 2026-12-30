@@ -33,6 +33,7 @@ import type { Workspace } from '../workspace/workspace.js';
 import {
   classifyReviewFailure,
   classifyReviewFailureCode,
+  classifyReviewReadFailure,
   REVIEW_FAILURE_PREFIX,
   ReviewError,
 } from './errors.js';
@@ -250,13 +251,7 @@ function readReviewFileContent(input: {
   }
   const result = readFile(input.workspace, { path: input.file }, { maxBytes: INLINE_REVIEW_MAX_CONTENT_BYTES });
   if (!result.ok) {
-    if (/不支持|二进制|PDF|图片|编码/.test(result.content)) {
-      throw new ReviewError(result.content, 'unsupported_file');
-    }
-    if (/不存在/.test(result.content)) {
-      throw new ReviewError(result.content, 'not_found');
-    }
-    throw new ReviewError(result.content, 'io_error');
+    throw new ReviewError(result.content, classifyReviewReadFailure(result.content));
   }
   return { content: result.content, truncated: result.truncated === true };
 }

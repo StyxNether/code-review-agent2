@@ -265,8 +265,8 @@ function buildChatClient(resolved: ResolvedModel, options: LlmClientOptions): Ch
     ...(temperature !== undefined ? { temperature } : {}),
     timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     // Locked @langchain/openai 1.9.1 routes maxRetries through LangChain's
-    // AsyncCaller (OpenAI SDK client itself uses maxRetries=0); see PROGRESS
-    // for the observed framework retry policy (it also retries some 4xx).
+    // AsyncCaller (OpenAI SDK client itself uses maxRetries=0); that policy
+    // retries 429/5xx/network errors and can also retry some 4xx responses.
     maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
     streamUsage: true,
     ...(modelKwargs !== undefined ? { modelKwargs } : {}),

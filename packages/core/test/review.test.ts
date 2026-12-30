@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  classifyReviewReadFailure,
   createContextManager,
   createMemoryService,
   createPermissionEngine,
@@ -979,6 +980,40 @@ describe('review runner', () => {
     } finally {
       env.storage.close();
     }
+  });
+
+  it('maps read_file error text to review error codes (oversize is unsupported_file)', () => {
+    expect(
+      classifyReviewReadFailure(
+        '错误：文件过大（10 字节，上限 10 MiB），请使用 grep 或 run_command 分段处理。',
+      ),
+    ).toBe('unsupported_file');
+    expect(classifyReviewReadFailure('错误：路径是目录，不是文件：src（请使用 list_dir）')).toBe(
+      'unsupported_file',
+    );
+    expect(
+      classifyReviewReadFailure(
+        '错误：不支持读取 PDF 文件（PDF 为二进制格式，请使用专用工具处理）。',
+      ),
+    ).toBe('unsupported_file');
+    expect(
+      classifyReviewReadFailure('错误：文件看起来是二进制文件（检测到 NUL 字节），不支持作为文本读取；请勿继续读取。'),
+    ).toBe('unsupported_file');
+    expect(classifyReviewReadFailure('错误：文件不存在：a.ts')).toBe('not_found');
+    expect(classifyReviewReadFailure('错误：文件不存在：编码.py')).toBe('not_found');
+    expect(classifyReviewReadFailure('错误：BOM 声明的编码 UTF-16 解码失败（文件可能已损坏）')).toBe(
+      'unsupported_file',
+    );
+    expect(classifyReviewReadFailure('错误：禁止访问该路径')).toBe('permission_denied');
+    expect(classifyReviewReadFailure('错误：数据目录禁止访问：C:/data')).toBe('permission_denied');
+    expect(
+      classifyReviewReadFailure('错误：无法解析路径的真实路径（拒绝访问）：EACCES'),
+    ).toBe('permission_denied');
+    expect(classifyReviewReadFailure('错误：路径超出工作区范围：../x')).toBe('permission_denied');
+    expect(classifyReviewReadFailure('错误：读取文件失败：EACCES: permission denied')).toBe(
+      'permission_denied',
+    );
+    expect(classifyReviewReadFailure('错误：读取文件失败：EIO')).toBe('io_error');
   });
 
   it('classifies storage/database, programming and I/O failures separately', async () => {

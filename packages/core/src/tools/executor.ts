@@ -138,7 +138,6 @@ function extractPathContext(
       break;
     }
     case 'apply_patch': {
-      push('.');
       try {
         const parsed = parsePatch(typeof args.patch === 'string' ? args.patch : '');
         for (const operation of parsed.operations) {
@@ -176,19 +175,23 @@ function extractPathContext(
 
 const APPROVAL_PREVIEW_MAX_CHARS = 4000;
 const APPROVAL_DIFF_TIMEOUT_MS = 100;
-const APPROVAL_DIFF_MAX_INPUT_CHARS = 256 * 1024;
+const APPROVAL_DIFF_MAX_INPUT_BYTES = 256 * 1024;
 const APPROVAL_DIFF_MAX_INPUT_LINES = 2000;
 const APPROVAL_PREVIEW_OMITTED = '（变更内容过大，已省略预览）';
 const NO_NEWLINE_MARKER = '\\ No newline at end of file';
 
 function countLines(text: string): number {
-  let lines = 1;
-  let index = text.indexOf('\n');
-  while (index !== -1) {
-    lines += 1;
-    index = text.indexOf('\n', index + 1);
+  if (text === '') {
+    return 0;
   }
-  return lines;
+  let lines = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text.charCodeAt(index) === 10) {
+      lines += 1;
+    }
+  }
+  // A trailing newline terminates the last line rather than adding an empty one.
+  return text.endsWith('\n') ? lines : lines + 1;
 }
 
 /**
@@ -221,8 +224,8 @@ function clampApprovalPreview(text: string): string {
  */
 function buildDiffPreview(filePath: string, before: string, after: string): string {
   if (
-    before.length > APPROVAL_DIFF_MAX_INPUT_CHARS ||
-    after.length > APPROVAL_DIFF_MAX_INPUT_CHARS ||
+    Buffer.byteLength(before, 'utf8') > APPROVAL_DIFF_MAX_INPUT_BYTES ||
+    Buffer.byteLength(after, 'utf8') > APPROVAL_DIFF_MAX_INPUT_BYTES ||
     countLines(before) > APPROVAL_DIFF_MAX_INPUT_LINES ||
     countLines(after) > APPROVAL_DIFF_MAX_INPUT_LINES
   ) {
