@@ -25,6 +25,18 @@ function makeWorkspaceTemp(label: string): string {
   return dir;
 }
 
+/** Waits two animation frames so React commits state updates from a response before assertions. */
+async function flushBrowserFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => resolve());
+        });
+      }),
+  );
+}
+
 async function waitForAppShell(page: Page): Promise<void> {
   await expect(
     page
@@ -1444,9 +1456,11 @@ test('files page discards stale tree/change responses and exposes accessible err
     diff: '+new',
   };
 
-  let delayTreeA = false;
+  let treeAGate: Promise<void> | null = null;
+  let releaseTreeA: () => void = () => undefined;
+  let detailAGate: Promise<void> | null = null;
+  let releaseDetailA: () => void = () => undefined;
   let failTreeB = false;
-  let delayDetailA = false;
   let failDetailB = false;
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url());
@@ -1471,8 +1485,8 @@ test('files page discards stale tree/change responses and exposes accessible err
       return;
     }
     if (url.pathname === '/api/sessions/sess-a') {
-      if (delayDetailA) {
-        await new Promise((resolve) => setTimeout(resolve, 700));
+      if (detailAGate !== null) {
+        await detailAGate;
       }
       await route.fulfill({ json: detailFor(sessionA, workspaceA, [oldChange]) });
       return;
@@ -1490,8 +1504,8 @@ test('files page discards stale tree/change responses and exposes accessible err
       return;
     }
     if (url.pathname === '/api/workspaces/ws-a/files/tree') {
-      if (delayTreeA) {
-        await new Promise((resolve) => setTimeout(resolve, 700));
+      if (treeAGate !== null) {
+        await treeAGate;
       }
       await route.fulfill({
         json: { workspaceId: 'ws-a', path: '.', depth: 2, tree: 'old.txt\n', truncated: false },
@@ -1522,12 +1536,22 @@ test('files page discards stale tree/change responses and exposes accessible err
   await expect(page.getByLabel('文件工作区')).toHaveValue('ws-a');
 
   // Switching workspace while a tree request is in flight discards its late response.
-  delayTreeA = true;
+  treeAGate = new Promise<void>((resolve) => {
+    releaseTreeA = resolve;
+  });
+  const staleTreeResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname === '/api/workspaces/ws-a/files/tree',
+  );
   await page.getByRole('button', { name: '加载目录', exact: true }).click();
   await expect(page.getByTestId('file-tree-loading')).toBeVisible();
   await page.getByLabel('文件工作区').selectOption('ws-b');
   await expect(page.getByRole('button', { name: '加载目录', exact: true })).toBeEnabled();
-  await page.waitForTimeout(800);
+  releaseTreeA();
+  treeAGate = null;
+  await (await staleTreeResponse).finished();
+  await flushBrowserFrames(page);
   await expect(page.getByTestId('file-tree')).toHaveCount(0);
   await expect(page.getByTestId('files-page')).not.toContainText('old.txt');
 
@@ -1544,12 +1568,21 @@ test('files page discards stale tree/change responses and exposes accessible err
 
   // Switching change session while a session-detail request is in flight discards it.
   await expect(page.getByLabel('变更对比会话')).toHaveValue('sess-a');
-  delayDetailA = true;
+  detailAGate = new Promise<void>((resolve) => {
+    releaseDetailA = resolve;
+  });
+  const staleDetailResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/sessions/sess-a',
+  );
   await page.getByRole('button', { name: '加载变更', exact: true }).click();
   await expect(page.getByTestId('change-loading')).toBeVisible();
   await page.getByLabel('变更对比会话').selectOption('sess-b');
   await expect(page.getByRole('button', { name: '加载变更', exact: true })).toBeEnabled();
-  await page.waitForTimeout(800);
+  releaseDetailA();
+  detailAGate = null;
+  await (await staleDetailResponse).finished();
+  await flushBrowserFrames(page);
   await expect(page.getByTestId('files-page')).not.toContainText('old-change.txt');
   await expect(page.getByTestId('files-page')).toContainText('该会话暂无文件变更');
 
@@ -1563,6 +1596,260 @@ test('files page discards stale tree/change responses and exposes accessible err
   await expect(page.getByTestId('change-error')).toHaveAttribute('role', 'alert');
   await expect(page.getByTestId('change-error')).toContainText('读取变更失败');
   failDetailB = false;
+});
+
+test('memory and usage pages discard stale responses across filters, searches and session details', async ({
+  page,
+}) => {
+  const workspace = {
+    id: 'ws-stale',
+    path: '/virtual/stale',
+    pathReal: '/virtual/stale',
+    name: 'stale',
+    createdAt: MOCK_SESSION_NOW,
+  };
+  const bootstrap = {
+    needsOnboarding: false,
+    config: {
+      settings: {
+        permissionMode: 'auto',
+        rounds: { default: 10, limit: 50 },
+        memory: { enabled: true },
+        compaction: { threshold: 0.8 },
+        command: { timeoutMs: 120000 },
+      },
+      models: null,
+      needs_onboarding: false,
+      data_dir: '/virtual/cra2',
+      config_errors: [],
+    },
+    presets: [],
+    workspaces: [workspace],
+    sessions: [],
+    defaultPermissionMode: 'auto',
+    memoryEnabled: true,
+    environment: { platform: 'linux', os: 'linux', node: '24', cwd: '/virtual/stale' },
+  };
+  const memoryEntry = (id: string, scope: 'user' | 'project', content: string) => ({
+    id,
+    scope,
+    ...(scope === 'project' ? { projectId: workspace.id } : {}),
+    kind: 'semantic',
+    key: `key.${id}`,
+    content,
+    evidence: ['端到端测试'],
+    status: 'active',
+    origin: 'user',
+    quarantined: false,
+    importance: 0.5,
+    createdAt: MOCK_SESSION_NOW,
+    updatedAt: MOCK_SESSION_NOW,
+    accessCount: 0,
+  });
+  const userMemory = memoryEntry('mem-user', 'user', '用户记忆 A');
+  const projectMemory = memoryEntry('mem-project', 'project', '项目记忆 B');
+  const oldSearchMemory = memoryEntry('mem-old-search', 'user', '旧搜索结果');
+  const newSearchMemory = memoryEntry('mem-new-search', 'user', '新搜索结果');
+  const emptySearch = {
+    entries: [],
+    injections: [],
+    mode: 'fts',
+    truncated: false,
+    omitted: 0,
+    tokensUsed: 0,
+    content: '',
+  };
+  const summary = (calls: number) => ({
+    calls,
+    inputTokens: 100,
+    outputTokens: 20,
+    cachedTokens: 50,
+    cachedInputTokens: 100,
+    cacheHitRate: 0.5,
+  });
+  const detailCall = (id: string, sessionId: string, model: string) => ({
+    id,
+    sessionId,
+    callIndex: 0,
+    model,
+    inputTokens: 100,
+    outputTokens: 20,
+    cachedTokens: 50,
+    cacheHitRate: 0.5,
+    createdAt: MOCK_SESSION_NOW,
+  });
+
+  let listGate: Promise<void> | null = null;
+  let releaseList: () => void = () => undefined;
+  let searchGate: Promise<void> | null = null;
+  let releaseSearch: () => void = () => undefined;
+  let detailGate: Promise<void> | null = null;
+  let releaseDetail: () => void = () => undefined;
+
+  await page.route('**/api/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/bootstrap') {
+      await route.fulfill({ json: bootstrap });
+      return;
+    }
+    if (url.pathname === '/api/memory' && route.request().method() === 'GET') {
+      const projectId = url.searchParams.get('projectId');
+      if (projectId === workspace.id) {
+        if (listGate !== null) {
+          await listGate;
+        }
+        await route.fulfill({ json: { memories: [projectMemory, userMemory] } });
+        return;
+      }
+      await route.fulfill({ json: { memories: [userMemory] } });
+      return;
+    }
+    if (url.pathname === '/api/memory/search') {
+      const query = url.searchParams.get('q');
+      if (query === '旧查询') {
+        if (searchGate !== null) {
+          await searchGate;
+        }
+        await route.fulfill({ json: { ...emptySearch, entries: [oldSearchMemory], content: '旧搜索结果' } });
+        return;
+      }
+      if (query === '新查询') {
+        await route.fulfill({ json: { ...emptySearch, entries: [newSearchMemory], content: '新搜索结果' } });
+        return;
+      }
+      await route.fulfill({ json: emptySearch });
+      return;
+    }
+    if (url.pathname === '/api/usage' && route.request().method() === 'GET') {
+      const sessionId = url.searchParams.get('sessionId');
+      if (sessionId === 'sess-a') {
+        if (detailGate !== null) {
+          await detailGate;
+        }
+        await route.fulfill({
+          json: {
+            summary: summary(1),
+            sessions: [],
+            sessionId: 'sess-a',
+            calls: [detailCall('call-old', 'sess-a', 'model-a')],
+          },
+        });
+        return;
+      }
+      if (sessionId === 'sess-b') {
+        await route.fulfill({
+          json: {
+            summary: summary(1),
+            sessions: [],
+            sessionId: 'sess-b',
+            calls: [detailCall('call-new', 'sess-b', 'model-b')],
+          },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          summary: summary(2),
+          sessions: [
+            { sessionId: 'sess-a', title: '会话 A', summary: summary(1) },
+            { sessionId: 'sess-b', title: '会话 B', summary: summary(1) },
+          ],
+        },
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto(`/?token=${TOKEN}`);
+  await expect(page.getByTestId('empty-chat-page')).toBeVisible();
+
+  // Memory list: a slow earlier filter response must not overwrite the newer filter result.
+  listGate = new Promise<void>((resolve) => {
+    releaseList = resolve;
+  });
+  await page.getByRole('button', { name: '记忆', exact: true }).click();
+  await expect(page.getByTestId('memory-page')).toBeVisible();
+  await expect(page.getByTestId('memory-page')).toContainText('加载中');
+  const staleListResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname === '/api/memory' &&
+      new URL(response.url()).searchParams.get('projectId') === workspace.id,
+  );
+  await page.getByLabel('项目工作区（筛选）').selectOption('');
+  await expect(page.getByTestId('memory-card')).toHaveCount(1);
+  await expect(page.getByTestId('memory-page')).toContainText('用户记忆 A');
+  await expect(page.getByTestId('memory-page')).not.toContainText('项目记忆 B');
+  releaseList();
+  listGate = null;
+  await (await staleListResponse).finished();
+  await flushBrowserFrames(page);
+  await expect(page.getByTestId('memory-card')).toHaveCount(1);
+  await expect(page.getByTestId('memory-page')).toContainText('用户记忆 A');
+  await expect(page.getByTestId('memory-page')).not.toContainText('项目记忆 B');
+
+  // Memory search: an older search response must not replace a newer search result.
+  searchGate = new Promise<void>((resolve) => {
+    releaseSearch = resolve;
+  });
+  await page.getByLabel('搜索记忆').fill('旧查询');
+  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  await page.getByLabel('搜索记忆').fill('新查询');
+  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  const staleSearchResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname === '/api/memory/search' &&
+      new URL(response.url()).searchParams.get('q') === '旧查询',
+  );
+  await expect(page.getByTestId('memory-search-result')).toContainText('命中 1 条');
+  await expect(page.getByTestId('memory-page')).toContainText('新搜索结果');
+  releaseSearch();
+  searchGate = null;
+  await (await staleSearchResponse).finished();
+  await flushBrowserFrames(page);
+  await expect(page.getByTestId('memory-page')).toContainText('新搜索结果');
+  await expect(page.getByTestId('memory-page')).not.toContainText('旧搜索结果');
+
+  // Changing a filter clears the previous search view immediately.
+  await page.getByLabel('项目工作区（筛选）').selectOption(workspace.id);
+  await expect(page.getByTestId('memory-search-result')).toHaveCount(0);
+  await expect(page.getByTestId('memory-card')).toHaveCount(2);
+  await expect(page.getByTestId('memory-page')).toContainText('项目记忆 B');
+
+  // Usage details: a slow earlier session response must not overwrite the newer session detail.
+  await page.getByRole('button', { name: '用量与缓存', exact: true }).click();
+  await expect(page.getByTestId('usage-page')).toBeVisible();
+  await expect(page.getByTestId('usage-page')).toContainText('会话 A');
+  await expect(page.getByTestId('usage-page')).toContainText('会话 B');
+  detailGate = new Promise<void>((resolve) => {
+    releaseDetail = resolve;
+  });
+  await page
+    .getByRole('row', { name: /会话 A/ })
+    .getByRole('button', { name: '调用明细' })
+    .click();
+  await expect(page.getByTestId('usage-session-loading')).toBeVisible();
+  const staleDetailResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname === '/api/usage' &&
+      new URL(response.url()).searchParams.get('sessionId') === 'sess-a',
+  );
+  await page
+    .getByRole('row', { name: /会话 B/ })
+    .getByRole('button', { name: '调用明细' })
+    .click();
+  await expect(page.getByTestId('usage-session-loading')).toHaveCount(0);
+  await expect(page.getByTestId('usage-page')).toContainText('model-b');
+  await expect(page.getByTestId('usage-page')).not.toContainText('model-a');
+  releaseDetail();
+  detailGate = null;
+  await (await staleDetailResponse).finished();
+  await flushBrowserFrames(page);
+  await expect(page.getByTestId('usage-page')).toContainText('model-b');
+  await expect(page.getByTestId('usage-page')).not.toContainText('model-a');
 });
 
 test('overlapping preview and approval modals only let the top dialog handle Escape and Tab', async ({
