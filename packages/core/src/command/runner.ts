@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ToolResult } from '@cra2/protocol';
 import { maskSecrets } from '../permissions/redact.js';
-import { safeFileSegment } from '../util/fs.js';
+import { artifactFileSegment, safeFileSegment } from '../util/fs.js';
 import type { Workspace } from '../workspace/workspace.js';
 import { sanitizeEnv, type EnvInput } from './env.js';
 import { detectShell, type ShellInfo } from './shell.js';
@@ -410,7 +410,7 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
           if (needsArtifact) {
             try {
               const sessionSegment = safeFileSegment(context.sessionId ?? 'default', 'default');
-              const callSegment = safeFileSegment(context.callId ?? `cmd-${startedAt}`, 'cmd');
+              const callSegment = artifactFileSegment(context.callId ?? `cmd-${startedAt}`, 'cmd');
               const artifactDir = path.join(options.dataDir, 'artifacts', sessionSegment);
               mkdirSync(artifactDir, { recursive: true, mode: 0o700 });
               fullOutputPath = path.join(artifactDir, `${callSegment}.txt`);

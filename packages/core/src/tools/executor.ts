@@ -177,16 +177,33 @@ function extractPathContext(
 }
 
 const APPROVAL_PREVIEW_MAX_CHARS = 4000;
+const APPROVAL_DIFF_TIMEOUT_MS = 100;
+const APPROVAL_DIFF_MAX_INPUT_CHARS = 256 * 1024;
+const APPROVAL_DIFF_MAX_INPUT_LINES = 2000;
+const APPROVAL_PREVIEW_OMITTED = '（变更内容过大，已省略预览）';
+const NO_NEWLINE_MARKER = '\\ No newline at end of file';
+
+function countLines(text: string): number {
+  let lines = 1;
+  let index = text.indexOf('\n');
+  while (index !== -1) {
+    lines += 1;
+    index = text.indexOf('\n', index + 1);
+  }
+  return lines;
+}
 
 /**
  * Clamps a preview to the character budget while keeping part of the boundary
  * line (and never splitting a surrogate pair) before the truncation marker.
+ * A trailing no-newline marker stays visible after truncation.
  */
 function clampApprovalPreview(text: string): string {
   if (text.length <= APPROVAL_PREVIEW_MAX_CHARS) {
     return text;
   }
-  let cut = APPROVAL_PREVIEW_MAX_CHARS;
+  const markerSuffix = text.endsWith(`\n${NO_NEWLINE_MARKER}\n`) ? `\n${NO_NEWLINE_MARKER}\n` : '';
+  let cut = Math.max(0, APPROVAL_PREVIEW_MAX_CHARS - markerSuffix.length);
   if (cut > 0 && cut < text.length) {
     const code = text.charCodeAt(cut - 1);
     const next = text.charCodeAt(cut);
@@ -196,15 +213,29 @@ function clampApprovalPreview(text: string): string {
       cut -= 1;
     }
   }
-  return `${text.slice(0, cut)}\n…[preview truncated]`;
+  return `${text.slice(0, cut)}\n…[preview truncated]${markerSuffix}`;
 }
 
-/** Builds a standard unified diff (`---`/`+++` headers and `@@` hunks) with the diff library. */
-function buildUnifiedDiffPreview(filePath: string, before: string, after: string): string {
-  return createTwoFilesPatch(filePath, filePath, before, after, '', '', {
+/**
+ * Builds a standard unified diff (`---`/`+++` headers and `@@` hunks) with the
+ * diff library. Oversized inputs skip diffing entirely and diff computation is
+ * bounded by a timeout so a huge write/edit never blocks the server thread.
+ */
+function buildDiffPreview(filePath: string, before: string, after: string): string {
+  if (
+    before.length > APPROVAL_DIFF_MAX_INPUT_CHARS ||
+    after.length > APPROVAL_DIFF_MAX_INPUT_CHARS ||
+    countLines(before) > APPROVAL_DIFF_MAX_INPUT_LINES ||
+    countLines(after) > APPROVAL_DIFF_MAX_INPUT_LINES
+  ) {
+    return APPROVAL_PREVIEW_OMITTED;
+  }
+  const patch = createTwoFilesPatch(filePath, filePath, before, after, '', '', {
     context: 3,
     headerOptions: FILE_HEADERS_ONLY,
+    timeout: APPROVAL_DIFF_TIMEOUT_MS,
   });
+  return patch === undefined ? APPROVAL_PREVIEW_OMITTED : clampApprovalPreview(patch);
 }
 
 function buildApprovalPreview(tool: ToolDef<unknown>, rawArgs: unknown): ApprovalPreview | undefined {
@@ -213,10 +244,7 @@ function buildApprovalPreview(tool: ToolDef<unknown>, rawArgs: unknown): Approva
   }
   if (tool.name === 'write_file' && typeof rawArgs.path === 'string' && typeof rawArgs.content === 'string') {
     // Full-file write is previewed as a new-file unified diff (all lines added).
-    return {
-      kind: 'diff',
-      content: clampApprovalPreview(buildUnifiedDiffPreview(rawArgs.path, '', rawArgs.content)),
-    };
+    return { kind: 'diff', content: buildDiffPreview(rawArgs.path, '', rawArgs.content) };
   }
   if (
     tool.name === 'edit_file' &&
@@ -228,9 +256,7 @@ function buildApprovalPreview(tool: ToolDef<unknown>, rawArgs: unknown): Approva
     // unified diff yields real context, removal and addition lines.
     return {
       kind: 'diff',
-      content: clampApprovalPreview(
-        buildUnifiedDiffPreview(rawArgs.path, rawArgs.old_string, rawArgs.new_string),
-      ),
+      content: buildDiffPreview(rawArgs.path, rawArgs.old_string, rawArgs.new_string),
     };
   }
   if (tool.name === 'apply_patch' && typeof rawArgs.patch === 'string') {
@@ -464,7 +490,6 @@ export function createToolExecutor(options: ToolExecutorOptions = {}): ToolExecu
         );
       }
 
-      const preview = buildApprovalPreview(request.tool, request.rawArgs);
       const permissionRequest: PermissionRequest = {
         sessionId: request.sessionId,
         ...(request.runId !== undefined ? { runId: request.runId } : {}),
@@ -476,7 +501,6 @@ export function createToolExecutor(options: ToolExecutorOptions = {}): ToolExecu
         ...(pathContext.purpose !== undefined ? { purpose: pathContext.purpose } : {}),
         ...(pathContext.command !== undefined ? { command: pathContext.command } : {}),
         ...(pathContext.cwd !== undefined ? { cwd: pathContext.cwd } : {}),
-        ...(preview !== undefined ? { preview } : {}),
         paths: pathContext.paths,
       };
       const decision = request.permission.evaluate(permissionRequest);
@@ -506,9 +530,14 @@ export function createToolExecutor(options: ToolExecutorOptions = {}): ToolExecu
             startedAt,
           );
         }
+        // Diff previews are only needed when an approval will actually be
+        // created; auto/full/deny decisions skip diff computation entirely.
+        const preview = buildApprovalPreview(request.tool, request.rawArgs);
+        const approvalRequest: PermissionRequest =
+          preview !== undefined ? { ...permissionRequest, preview } : permissionRequest;
         let approval;
         try {
-          approval = request.permission.requestApproval(permissionRequest, decision);
+          approval = request.permission.requestApproval(approvalRequest, decision);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           return finishResult(request, errorResult(`无法创建审批：${message}`), credential, startedAt);
@@ -540,7 +569,7 @@ export function createToolExecutor(options: ToolExecutorOptions = {}): ToolExecu
           const handlerPromise = Promise.resolve(
             request.approvals({
               approval,
-              request: permissionRequest,
+              request: approvalRequest,
               decision,
               ...(request.signal !== undefined ? { signal: request.signal } : {}),
             }),

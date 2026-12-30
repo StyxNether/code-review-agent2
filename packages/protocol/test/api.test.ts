@@ -102,6 +102,7 @@ describe('api schemas', () => {
 
   it('validates tool artifact ids, params and response strictly', () => {
     expect(ToolArtifactIdSchema.parse('sess_abc-123')).toBe('sess_abc-123');
+    expect(ToolArtifactIdSchema.parse('a_b-c')).toBe('a_b-c');
     expect(ToolArtifactIdSchema.safeParse('a'.repeat(TOOL_ARTIFACT_ID_MAX_LENGTH)).success).toBe(true);
     const invalidIds = [
       '',
@@ -115,6 +116,10 @@ describe('api schemas', () => {
       'a:b',
       'a%2fb',
       '中文',
+      '_call',
+      'call_',
+      '_',
+      '__',
       'a'.repeat(TOOL_ARTIFACT_ID_MAX_LENGTH + 1),
     ];
     for (const value of invalidIds) {

@@ -43,11 +43,26 @@ describe('shared usage summary helpers', () => {
       inputTokens: 170,
       outputTokens: 17,
       cachedTokens: 40,
+      cachedInputTokens: 120,
       cacheHitRate: 40 / 120,
       reasoningTokens: 5,
       byModel: {
-        A: { calls: 2, inputTokens: 150, outputTokens: 15, cachedTokens: 40, cacheHitRate: 40 / 100 },
-        B: { calls: 1, inputTokens: 20, outputTokens: 2, cachedTokens: 0, cacheHitRate: 0 },
+        A: {
+          calls: 2,
+          inputTokens: 150,
+          outputTokens: 15,
+          cachedTokens: 40,
+          cachedInputTokens: 100,
+          cacheHitRate: 40 / 100,
+        },
+        B: {
+          calls: 1,
+          inputTokens: 20,
+          outputTokens: 2,
+          cachedTokens: 0,
+          cachedInputTokens: 20,
+          cacheHitRate: 0,
+        },
       },
     });
     const noCalls = summarizeUsageEntries([]);
@@ -81,15 +96,68 @@ describe('shared usage summary helpers', () => {
       inputTokens: 150,
       outputTokens: 15,
       cachedTokens: 30,
+      cachedInputTokens: 150,
       cacheHitRate: 30 / 150,
       reasoningTokens: 2,
-      byModel: { A: { calls: 3, inputTokens: 150, outputTokens: 15, cachedTokens: 30, cacheHitRate: 30 / 150 } },
+      byModel: {
+        A: {
+          calls: 3,
+          inputTokens: 150,
+          outputTokens: 15,
+          cachedTokens: 30,
+          cachedInputTokens: 150,
+          cacheHitRate: 30 / 150,
+        },
+      },
     });
     expect(mergeUsageSummaries([{ calls: 1, inputTokens: 5, outputTokens: 1 }])).toEqual({
       calls: 1,
       inputTokens: 5,
       outputTokens: 1,
     });
+  });
+
+  it('keeps cache hit rates weighted only by calls with cached data across merges', () => {
+    const mixed = summarizeUsageEntries([
+      { model: 'A', inputTokens: 100, outputTokens: 10, cachedTokens: 40 },
+      { model: 'A', inputTokens: 50, outputTokens: 5 },
+    ]);
+    expect(mixed.cacheHitRate).toBe(0.4);
+    expect(mixed.cachedInputTokens).toBe(100);
+    // Merging a single summary must preserve its hit rate and weighted inputs.
+    expect(mergeUsageSummaries([mixed])).toEqual(mixed);
+    const doubled = mergeUsageSummaries([mixed, mixed]);
+    expect(doubled.cachedTokens).toBe(80);
+    expect(doubled.cachedInputTokens).toBe(200);
+    expect(doubled.cacheHitRate).toBe(0.4);
+    expect(doubled.byModel?.A?.cacheHitRate).toBe(0.4);
+
+    const zeroHit = summarizeUsageEntries([
+      { model: 'A', inputTokens: 80, outputTokens: 4, cachedTokens: 0 },
+    ]);
+    const combined = mergeUsageSummaries([mixed, zeroHit]);
+    expect(combined.cachedTokens).toBe(40);
+    expect(combined.cachedInputTokens).toBe(180);
+    expect(combined.cacheHitRate).toBeCloseTo(40 / 180, 10);
+    expect(combined.byModel?.A?.cacheHitRate).toBeCloseTo(40 / 180, 10);
+
+    // Legacy summaries without cachedInputTokens fall back to their reported
+    // rate (or input total) instead of dividing by all input tokens.
+    const legacyMerged = mergeUsageSummaries([
+      {
+        calls: 2,
+        inputTokens: 150,
+        outputTokens: 15,
+        cachedTokens: 40,
+        cacheHitRate: 0.4,
+        byModel: {
+          A: { calls: 2, inputTokens: 150, outputTokens: 15, cachedTokens: 40, cacheHitRate: 0.4 },
+        },
+      },
+      summarizeUsageEntries([{ model: 'A', inputTokens: 50, outputTokens: 5, cachedTokens: 10 }]),
+    ]);
+    expect(legacyMerged.cachedInputTokens).toBe(150);
+    expect(legacyMerged.cacheHitRate).toBeCloseTo(50 / 150, 10);
   });
 });
 

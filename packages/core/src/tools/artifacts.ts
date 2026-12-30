@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSy
 import path from 'node:path';
 import { TOOL_ARTIFACT_MAX_BYTES, ToolArtifactIdSchema, type ToolResult } from '@cra2/protocol';
 import { detectUnsupported } from '../files/binary.js';
-import { safeFileSegment } from '../util/fs.js';
+import { artifactFileSegment, safeFileSegment } from '../util/fs.js';
 import { isPathInside, normalizeForCompare } from '../workspace/path-utils.js';
 
 export const TOOL_OUTPUT_MAX_BYTES = 64 * 1024;
@@ -37,7 +37,7 @@ export function writeToolArtifact(
   content: string,
 ): string {
   const sessionSegment = safeFileSegment(sessionId, 'default');
-  const callSegment = safeFileSegment(callId, 'call');
+  const callSegment = artifactFileSegment(callId, 'call');
   const directory = path.join(dataDir, 'artifacts', sessionSegment);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const filePath = path.join(directory, `${callSegment}.txt`);

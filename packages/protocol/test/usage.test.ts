@@ -34,13 +34,26 @@ describe('usage schemas', () => {
       inputTokens: 200,
       outputTokens: 40,
       cachedTokens: 50,
+      cachedInputTokens: 200,
       cacheHitRate: 0.25,
       byModel: {
-        'DeepSeek/deepseek-flash': { calls: 2, inputTokens: 200, outputTokens: 40, cachedTokens: 50 },
+        'DeepSeek/deepseek-flash': {
+          calls: 2,
+          inputTokens: 200,
+          outputTokens: 40,
+          cachedTokens: 50,
+          cachedInputTokens: 200,
+        },
       },
     });
     expect(summary.calls).toBe(2);
+    expect(summary.cachedInputTokens).toBe(200);
     expect(summary.byModel?.['DeepSeek/deepseek-flash']?.inputTokens).toBe(200);
+    expect(summary.byModel?.['DeepSeek/deepseek-flash']?.cachedInputTokens).toBe(200);
+    expect(
+      UsageSummarySchema.safeParse({ calls: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: -1 })
+        .success,
+    ).toBe(false);
     expect(UsageSummarySchema.safeParse({ calls: -1, inputTokens: 0, outputTokens: 0 }).success).toBe(false);
   });
 

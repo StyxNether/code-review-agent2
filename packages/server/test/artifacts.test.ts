@@ -176,6 +176,8 @@ describe('GET /api/sessions/:id/artifacts/:toolCallId', () => {
         'sess.dot',
         'sess%20space',
         'sess%3acolon',
+        '_call_1',
+        'call_1_',
         'a'.repeat(121),
         '%2e%2e%2f' + sessionId,
       ];

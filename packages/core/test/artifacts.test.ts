@@ -2,7 +2,11 @@ import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TOOL_ARTIFACT_MAX_BYTES } from '@cra2/protocol';
-import { readToolArtifact, TOOL_ARTIFACT_READ_MAX_BYTES } from '../src/index.js';
+import {
+  readToolArtifact,
+  TOOL_ARTIFACT_READ_MAX_BYTES,
+  writeToolArtifact,
+} from '../src/index.js';
 import { makeTempDir } from './helpers.js';
 
 function makeDataDir(prefix: string): string {
@@ -51,6 +55,9 @@ describe('readToolArtifact', () => {
       'sess.1',
       'sess 1',
       'sess:1',
+      '_sess_1',
+      'sess_1_',
+      '_',
       'a'.repeat(121),
     ];
     for (const value of invalid) {
@@ -65,6 +72,33 @@ describe('readToolArtifact', () => {
     }
     // The 120-character boundary is accepted by the whitelist.
     expect(readToolArtifact(dataDir, 'sess_1', 'a'.repeat(120))).toEqual({ kind: 'not_found' });
+  });
+
+  it('stores invalid ids under non-addressable segments that cannot collide with valid ids', () => {
+    const dataDir = makeDataDir('artifact-collision');
+    const validPath = writeToolArtifact(dataDir, 'sess_1', 'x', 'valid-content');
+    const underscorePath = writeToolArtifact(dataDir, 'sess_1', '_x', 'underscore-content');
+    const paddedPath = writeToolArtifact(dataDir, 'sess_1', 'x__', 'padded-content');
+    const spacedPath = writeToolArtifact(dataDir, 'sess_1', 'x y', 'spaced-content');
+
+    expect(path.basename(validPath)).toBe('x.txt');
+    expect(new Set([validPath, underscorePath, paddedPath, spacedPath]).size).toBe(4);
+    expect(path.basename(underscorePath).startsWith('_')).toBe(true);
+    expect(readToolArtifact(dataDir, 'sess_1', 'x')).toEqual({
+      kind: 'ok',
+      content: 'valid-content',
+      byteLength: 'valid-content'.length,
+    });
+    // Invalid ids are not addressable through the read endpoint and never
+    // overwrite the valid `x` artifact.
+    expect(readToolArtifact(dataDir, 'sess_1', '_x')).toEqual({
+      kind: 'invalid_id',
+      field: 'toolCallId',
+    });
+    expect(readToolArtifact(dataDir, 'sess_1', 'x__')).toEqual({
+      kind: 'invalid_id',
+      field: 'toolCallId',
+    });
   });
 
   it('returns not_found for missing roots, missing files, directories and sibling prefixes', () => {
@@ -146,26 +180,33 @@ describe('readToolArtifact', () => {
     expect(readToolArtifact(dataDir, 'sess_link', 'call_1')).toEqual({ kind: 'not_found' });
   });
 
-  it('refuses symlinked target files', (ctx) => {
+  it('refuses symlinked/junctioned target paths', (ctx) => {
     const dataDir = makeDataDir('artifact-filelink');
     const outside = path.join(path.dirname(dataDir), 'outside');
     mkdirSync(outside, { recursive: true });
     writeFileSync(path.join(outside, 'call_1.txt'), 'secret-outside');
     writeArtifactFile(dataDir, 'sess_real', 'call_ok', 'ok');
+    const linkPath = path.join(dataDir, 'artifacts', 'sess_real', 'call_link.txt');
     try {
-      symlinkSync(
-        path.join(outside, 'call_1.txt'),
-        path.join(dataDir, 'artifacts', 'sess_real', 'call_link.txt'),
-        'file',
-      );
+      symlinkSync(path.join(outside, 'call_1.txt'), linkPath, 'file');
     } catch (error) {
-      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
-        // Creating file symlinks needs Developer Mode/admin on Windows; mark
-        // the test skipped explicitly instead of silently passing.
-        ctx.skip();
-        return;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) {
+        throw error;
       }
-      throw error;
+      // Creating file symlinks needs Developer Mode/admin on Windows; fall
+      // back to a directory junction (works without elevation) at the same
+      // target path so Windows still exercises the link rejection branch.
+      try {
+        symlinkSync(outside, linkPath, 'junction');
+      } catch (junctionError) {
+        const junctionCode = (junctionError as NodeJS.ErrnoException).code;
+        if (junctionCode === 'EPERM' || junctionCode === 'EACCES') {
+          ctx.skip();
+          return;
+        }
+        throw junctionError;
+      }
     }
     expect(readToolArtifact(dataDir, 'sess_real', 'call_link')).toEqual({ kind: 'not_found' });
     expect(readToolArtifact(dataDir, 'sess_real', 'call_ok')).toEqual({

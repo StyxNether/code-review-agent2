@@ -255,6 +255,52 @@ describe('unified ToolExecutor', () => {
       expect(longEditPreview?.content).toContain(`+${'n'.repeat(100)}`);
       expect(longEditPreview?.content).toContain('…[preview truncated]');
       expect(longEditPreview?.content.length ?? 0).toBeLessThanOrEqual(4000 + 32);
+
+      // Content without a trailing newline keeps the unified-diff marker for
+      // both added and edited/deleted sides.
+      const noNewlineWrite = await previewFor('write_file', {
+        path: 'src/nonl.ts',
+        content: 'line1\nline2',
+      });
+      expect(noNewlineWrite?.kind).toBe('diff');
+      expect(noNewlineWrite?.content).toBe(
+        '--- src/nonl.ts\n+++ src/nonl.ts\n@@ -0,0 +1,2 @@\n+line1\n+line2\n\\ No newline at end of file\n',
+      );
+      const noNewlineEdit = await previewFor('edit_file', {
+        path: 'src/nonl-edit.ts',
+        old_string: 'a\nb',
+        new_string: 'a\nB',
+      });
+      expect(noNewlineEdit?.kind).toBe('diff');
+      expect(noNewlineEdit?.content).toBe(
+        '--- src/nonl-edit.ts\n+++ src/nonl-edit.ts\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+B\n\\ No newline at end of file\n',
+      );
+
+      // Truncating a long no-newline preview preserves the trailing marker.
+      const longNoNewline = Array.from({ length: 1000 }, (_, index) => `line ${String(index + 1)}`).join('\n');
+      const truncatedNoNewline = await previewFor('write_file', {
+        path: 'src/long-nonl.ts',
+        content: longNoNewline,
+      });
+      expect(truncatedNoNewline?.kind).toBe('diff');
+      expect(truncatedNoNewline?.content).toContain('…[preview truncated]');
+      expect(truncatedNoNewline?.content.endsWith('\n\\ No newline at end of file\n')).toBe(true);
+      expect(truncatedNoNewline?.content.length ?? 0).toBeLessThanOrEqual(4000 + 32);
+
+      // Oversized inputs skip diffing and return a readable omitted hint.
+      const hugeWrite = await previewFor('write_file', {
+        path: 'src/huge.ts',
+        content: 'x'.repeat(256 * 1024 + 1),
+      });
+      expect(hugeWrite?.kind).toBe('diff');
+      expect(hugeWrite?.content).toBe('（变更内容过大，已省略预览）');
+      const hugeEdit = await previewFor('edit_file', {
+        path: 'src/huge-edit.ts',
+        old_string: 'line\n'.repeat(2100),
+        new_string: 'changed\n'.repeat(2100),
+      });
+      expect(hugeEdit?.kind).toBe('diff');
+      expect(hugeEdit?.content).toBe('（变更内容过大，已省略预览）');
     } finally {
       storage.close();
     }

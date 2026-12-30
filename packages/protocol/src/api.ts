@@ -334,21 +334,21 @@ export type FileContentResponse = z.infer<typeof FileContentResponseSchema>;
 export const TOOL_ARTIFACT_MAX_BYTES = 2 * 1024 * 1024;
 /** Matches the 120-character segment cap in core's `safeFileSegment` (`core/src/util/fs.ts`). */
 export const TOOL_ARTIFACT_ID_MAX_LENGTH = 120;
-const TOOL_ARTIFACT_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const TOOL_ARTIFACT_ID_PATTERN = /^[A-Za-z0-9-](?:[A-Za-z0-9_-]*[A-Za-z0-9-])?$/;
 
 /**
- * Safe artifact path segment: no separators, whitespace, dots or dot segments.
- * Deliberately stricter than the writer's `safeFileSegment` (which also keeps
- * `.` and trims leading/trailing `_`): only ids that both pass this whitelist
- * and land on disk under the exact same name (letters/digits/`_`/`-`, no
- * leading/trailing `_`, ≤ 120 chars) can be read back.
+ * Safe artifact path segment: no separators, whitespace, dots, dot segments
+ * or leading/trailing underscores. Only ids that land on disk under the exact
+ * same name (letters/digits/`_`/`-`, no leading/trailing `_`, ≤ 120 chars) can
+ * be read back; the writer stores invalid ids under a non-addressable
+ * `_`-prefixed segment so they can never collide with a valid id.
  */
 export const ToolArtifactIdSchema = z
   .string()
   .min(1)
   .max(TOOL_ARTIFACT_ID_MAX_LENGTH)
   .refine((value) => TOOL_ARTIFACT_ID_PATTERN.test(value), {
-    message: '仅允许字母、数字、下划线与连字符（1–120 字符）',
+    message: '仅允许字母、数字、下划线与连字符（1–120 字符，且不含首尾下划线）',
   });
 export type ToolArtifactId = z.infer<typeof ToolArtifactIdSchema>;
 

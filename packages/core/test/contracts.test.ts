@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { createCore, createStorage } from '../src/index.js';
 import type {
   ContextBuilder,
+  CoreOptions,
   CoreRuntime,
   CoreRuntimePort,
   Storage,
@@ -32,6 +33,12 @@ describe('CoreRuntimePort v1 contract (Design §19.1)', () => {
     } finally {
       await core.close();
     }
+  });
+
+  it('documents the optional artifact cleanup diagnostic callback (Design §19.1)', () => {
+    expectTypeOf<CoreOptions['onArtifactCleanupError']>().toEqualTypeOf<
+      ((info: { sessionId: string; path: string; error: unknown }) => void) | undefined
+    >();
   });
 
   it('matches the documented TaskRuntime type signatures', () => {
