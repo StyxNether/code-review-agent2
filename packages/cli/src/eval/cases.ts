@@ -20,10 +20,14 @@ import {
   DURABLE_EVENT_PAYLOAD_SCHEMAS,
   DurableEventEnvelopeSchema,
   ReviewResultSchema,
-  type DurableEventType,
   type ReviewResult,
   type UsageSummary,
 } from '@cra2/protocol';
+import {
+  validateDurableEventContract,
+  validateToolEventPairing,
+  type DurableEventView,
+} from './contract.js';
 import { EvalScriptedModel, type ScriptedModelCall } from './scripted-model.js';
 import type {
   EvalCaseDefinition,
@@ -37,15 +41,6 @@ import type {
 /** Stringifies an arbitrary value without narrowing it to an object type. */
 function stringifyUnknown(value: unknown): string {
   return String(value);
-}
-
-interface DurableEventView {
-  seq: number;
-  ts: string;
-  sessionId: string;
-  runId?: string;
-  type: DurableEventType;
-  data: unknown;
 }
 
 interface ToolResultView {
@@ -227,68 +222,30 @@ function evaluateContractChecks(
         }
       }
     }
+    if (events.length > 0) {
+      failures.push(...validateDurableEventContract(events));
+    }
     addCheck(
       checks,
       'contract.durableEventsValid',
       failures.length === 0,
       failures.length === 0
-        ? `${String(events.length)} 个 durable 事件均通过 envelope 与 payload schema 校验`
+        ? `${String(events.length)} 个 durable 事件通过 envelope/payload、seq 单调唯一与 runId 配对校验`
         : failures.slice(0, 3).join('；'),
     );
   }
   if (contract.toolEventsPaired === true) {
-    const collectIds = (type: 'tool.started' | 'tool.completed'): { ids: string[]; bad: string[] } => {
-      const ids: string[] = [];
-      const bad: string[] = [];
-      for (const event of events) {
-        if (event.type !== type) {
-          continue;
-        }
-        const id = (event.data as { toolCallId?: unknown } | undefined)?.toolCallId;
-        if (typeof id !== 'string' || id === '') {
-          bad.push(`seq=${String(event.seq)} 缺少有效 toolCallId`);
-        } else {
-          ids.push(id);
-        }
-      }
-      return { ids, bad };
-    };
-    const started = collectIds('tool.started');
-    const completed = collectIds('tool.completed');
-    const startCounts = new Map<string, number>();
-    const completeCounts = new Map<string, number>();
-    for (const id of started.ids) {
-      startCounts.set(id, (startCounts.get(id) ?? 0) + 1);
-    }
-    for (const id of completed.ids) {
-      completeCounts.set(id, (completeCounts.get(id) ?? 0) + 1);
-    }
-    const problems: string[] = [...started.bad, ...completed.bad];
-    if (started.ids.length === 0) {
-      problems.push('没有 tool.started 事件可配对');
-    }
-    for (const [id, count] of startCounts) {
-      const completedCount = completeCounts.get(id) ?? 0;
-      if (count !== 1) {
-        problems.push(`tool.started 重复 toolCallId=${id}（${String(count)} 次）`);
-      }
-      if (completedCount === 0) {
-        problems.push(`缺少 tool.completed：${id}`);
-      } else if (completedCount !== 1) {
-        problems.push(`tool.completed 重复 toolCallId=${id}（${String(completedCount)} 次）`);
-      }
-    }
-    for (const id of completeCounts.keys()) {
-      if (!startCounts.has(id)) {
-        problems.push(`孤立 tool.completed：${id}`);
-      }
+    const pairing = validateToolEventPairing(events);
+    const problems = [...pairing.problems];
+    if (!events.some((event) => event.type === 'tool.started')) {
+      problems.unshift('没有 tool.started 事件可配对');
     }
     addCheck(
       checks,
       'contract.toolEventsPaired',
       problems.length === 0,
       problems.length === 0
-        ? `${String(started.ids.length)} 对 tool.started/tool.completed 一一配对`
+        ? `${String(pairing.pairs)} 对 tool.started/tool.completed 按会话一一配对且 started 先于 completed`
         : problems.slice(0, 3).join('；'),
     );
   }
