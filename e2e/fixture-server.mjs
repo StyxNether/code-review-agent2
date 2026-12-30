@@ -1,10 +1,11 @@
 // Playwright fixture server: real Hono server + real core runtime with an
 // in-process scripted ChatModelPort (no network/API key needed).
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../packages/server/dist/index.js';
+import { removeFixtureRoot, runFixtureServer } from './fixture-home.mjs';
 
 const USAGE = { inputTokens: 120, outputTokens: 30, cachedTokens: 60 };
 const REVIEW_RESULT = {
@@ -223,9 +224,45 @@ function createFakeModel() {
   };
 }
 
-const root = mkdtempSync(path.join(tmpdir(), 'cra2-e2e-home-'));
-const home = path.join(root, 'home');
-mkdirSync(home, { recursive: true });
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== 'ESRCH';
+  }
+}
+
+function sweepLegacyHomes() {
+  const base = tmpdir();
+  for (const entry of readdirSync(base)) {
+    if (!entry.startsWith('cra2-e2e-home-')) {
+      continue;
+    }
+    const target = path.join(base, entry);
+    const match = /^cra2-e2e-home-(\d+)-/.exec(entry);
+    if (match?.[1] !== undefined) {
+      if (isProcessAlive(Number(match[1]))) {
+        continue;
+      }
+    } else {
+      // Legacy random-suffix dir: only sweep when old enough to be orphaned.
+      try {
+        if (Date.now() - statSync(target).mtimeMs < 60 * 60 * 1000) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
+    }
+    removeFixtureRoot(target);
+  }
+}
+
+sweepLegacyHomes();
 const webDistDir = fileURLToPath(new URL('../packages/web/dist', import.meta.url));
 const port = Number(process.env.CRA2_E2E_PORT ?? '43127');
 const token = process.env.CRA2_E2E_TOKEN ?? 'e2e-token-123';
@@ -265,38 +302,25 @@ async function fixtureFetch(input, init) {
   });
 }
 
-const server = await startServer({
-  appHome: home,
-  env: { HOME: root, USERPROFILE: root },
-  token,
-  port,
-  webDistDir,
-  fetch: fixtureFetch,
-  llm: createFakeModel(),
-  probe: async (resolved) => ({
-    status: 'ok',
-    detail: '',
-    model: resolved.model,
-    modelRef: resolved.modelRef,
-  }),
-  heartbeatMs: 15_000,
+const { server } = await runFixtureServer({
+  configured: process.env.CRA2_E2E_HOME,
+  start: async ({ root, home }) =>
+    startServer({
+      appHome: home,
+      env: { HOME: root, USERPROFILE: root },
+      token,
+      port,
+      webDistDir,
+      fetch: fixtureFetch,
+      llm: createFakeModel(),
+      probe: async (resolved) => ({
+        status: 'ok',
+        detail: '',
+        model: resolved.model,
+        modelRef: resolved.modelRef,
+      }),
+      heartbeatMs: 15_000,
+    }),
 });
 
 console.log(`[e2e] fixture server listening at ${server.url.replace(/token=.*/, 'token=***')}`);
-
-let shuttingDown = false;
-async function shutdown() {
-  if (shuttingDown) {
-    return;
-  }
-  shuttingDown = true;
-  try {
-    await server.close();
-  } catch {
-    // Ignore close errors during shutdown.
-  }
-  process.exit(0);
-}
-
-process.on('SIGTERM', () => void shutdown());
-process.on('SIGINT', () => void shutdown());

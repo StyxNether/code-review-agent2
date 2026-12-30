@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { afterAll } from 'vitest';
 import type { CallUsage } from '@cra2/protocol';
 import type {
   ChatMessage,
@@ -11,17 +11,55 @@ import type {
   ChatToolCall,
 } from '../src/llm/model.js';
 import { createWorkspace, type Workspace } from '../src/workspace/workspace.js';
+import { removeTempPath, TEST_TMP_ROOT } from './tmp-root.js';
 
-/**
- * Shared staging root for test temp dirs. Tests never delete their temp dirs;
- * the whole staging root is recycled once after the milestone verification.
- */
-export const TEST_TMP_ROOT = path.join(os.tmpdir(), 'cra2-m2-tests');
+export { TEST_TMP_ROOT };
+
+/** Stringifies an arbitrary value without narrowing it to an object type. */
+function stringifyUnknown(value: unknown): string {
+  return String(value);
+}
+
+const createdTempDirs = new Set<string>();
 
 export function makeTempDir(prefix = 'case'): string {
-  mkdirSync(TEST_TMP_ROOT, { recursive: true });
-  return mkdtempSync(path.join(TEST_TMP_ROOT, `${prefix}-`));
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      mkdirSync(TEST_TMP_ROOT, { recursive: true });
+      const dir = mkdtempSync(path.join(TEST_TMP_ROOT, `${prefix}-`));
+      createdTempDirs.add(dir);
+      return dir;
+    } catch (error) {
+      // Another test file may have removed the empty shared root between our
+      // mkdirSync and mkdtempSync; recreate it and retry once.
+      if (
+        attempt === 0 &&
+        error instanceof Error &&
+        (error as NodeJS.ErrnoException).code === 'ENOENT'
+      ) {
+        continue;
+      }
+      throw error;
+    }
+  }
 }
+
+/**
+ * Removes temp dirs created by this test file with Windows-friendly retries.
+ * Failures are logged and left for the global teardown/next-run sweep instead
+ * of failing the test file (e.g. a killed child still releasing its cwd).
+ */
+export function cleanupTempDirs(): void {
+  for (const dir of [...createdTempDirs]) {
+    if (removeTempPath(dir)) {
+      createdTempDirs.delete(dir);
+    }
+  }
+}
+
+afterAll(() => {
+  cleanupTempDirs();
+});
 
 export interface TestWorkspace {
   root: string;
@@ -171,7 +209,7 @@ export class ScriptedChatModel implements ChatModelPort {
       if (response.error instanceof Error) {
         throw response.error;
       }
-      throw new Error(String(response.error));
+      throw new Error(stringifyUnknown(response.error));
     }
     return response;
   }

@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { makeTempDir } from './helpers.js';
 import {
   ConfigError,
   createConfigService,
@@ -15,7 +15,7 @@ import {
 } from '../src/index.js';
 
 function tempDir(prefix: string): string {
-  return mkdtempSync(path.join(os.tmpdir(), prefix));
+  return makeTempDir(prefix.replace(/-$/, ''));
 }
 
 function createService(overrides: Partial<ConfigServiceOptions> = {}) {

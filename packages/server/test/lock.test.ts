@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   acquireServerLock,
   getRunningServer,
@@ -11,9 +11,29 @@ import {
   startServer,
 } from '../src/index.js';
 
+const createdRoots: string[] = [];
+
+function tempRoot(prefix: string): string {
+  const root = mkdtempSync(path.join(tmpdir(), prefix));
+  createdRoots.push(root);
+  return root;
+}
+
+afterEach(() => {
+  for (const root of createdRoots.splice(0)) {
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+    } catch (error) {
+      process.stderr.write(
+        `[test-cleanup] 未能清理临时目录 ${root}：${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+  }
+});
+
 describe('server lock marker', () => {
   it('writes/reads lock, refuses live owners, replaces stale locks and releases only its own marker', () => {
-    const appHome = mkdtempSync(path.join(tmpdir(), 'cra2-m6-lock-'));
+    const appHome = tempRoot('cra2-m6-lock-');
     const alivePids = new Set([111]);
     const first = acquireServerLock({
       appHome,
@@ -52,7 +72,7 @@ describe('server lock marker', () => {
   });
 
   it('startServer creates the marker, rejects a concurrent starter, and removes it on close', async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'cra2-m6-lock-server-'));
+    const root = tempRoot('cra2-m6-lock-server-');
     const appHome = path.join(root, 'home');
     const server = await startServer({
       appHome,
@@ -80,11 +100,10 @@ describe('server lock marker', () => {
       await server.close();
     }
     expect(readServerLock(appHome)).toBeUndefined();
-    rmSync(root, { recursive: true, force: true });
   });
 
   it('rejects a live owner with the same pid and replaces corrupt markers', () => {
-    const appHome = mkdtempSync(path.join(tmpdir(), 'cra2-m6-lock-corrupt-'));
+    const appHome = tempRoot('cra2-m6-lock-corrupt-');
     writeFileSync(serverLockPath(appHome), '{not json', 'utf8');
     expect(readServerLock(appHome)).toBeUndefined();
     const lock = acquireServerLock({

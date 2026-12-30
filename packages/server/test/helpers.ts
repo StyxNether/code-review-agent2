@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { afterAll } from 'vitest';
 import type {
   ChatMessage,
   ChatModelInvokeOptions,
@@ -162,14 +163,39 @@ export interface TestServerOptions {
   extraOptions?: Partial<ServerOptions>;
 }
 
+const createdTempRoots = new Set<string>();
+
 export function createTempRoot(prefix = 'cra2-m5-'): { root: string; appHome: string; workspaceDir: string } {
   const root = mkdtempSync(path.join(tmpdir(), prefix));
+  createdTempRoots.add(root);
   const appHome = path.join(root, 'home');
   const workspaceDir = path.join(root, 'workspace');
   mkdirSync(appHome, { recursive: true });
   mkdirSync(workspaceDir, { recursive: true });
   return { root, appHome, workspaceDir };
 }
+
+function removeTempRoot(root: string): void {
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+    createdTempRoots.delete(root);
+  } catch (error) {
+    process.stderr.write(
+      `[test-cleanup] 未能清理临时目录 ${root}：${error instanceof Error ? error.message : String(error)}\n`,
+    );
+  }
+}
+
+/** Removes temp roots created by this test file that were not cleaned up explicitly. */
+export function cleanupTempRoots(): void {
+  for (const root of [...createdTempRoots]) {
+    removeTempRoot(root);
+  }
+}
+
+afterAll(() => {
+  cleanupTempRoots();
+});
 
 export async function createTestServer(options: TestServerOptions = {}): Promise<TestContext> {
   const { root, appHome, workspaceDir } = createTempRoot();
@@ -198,7 +224,7 @@ export async function createTestServer(options: TestServerOptions = {}): Promise
     model,
     async cleanup() {
       await server.close();
-      rmSync(root, { recursive: true, force: true });
+      removeTempRoot(root);
     },
   };
 }

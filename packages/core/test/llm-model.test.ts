@@ -1,7 +1,5 @@
-import { mkdtempSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { makeTempDir } from './helpers.js';
 import {
   LLMError,
   createConfigService,
@@ -52,7 +50,7 @@ function fakeFetch(
     requests.push(captured);
     return handler(captured, requests.length - 1);
   };
-  return { fetch: impl as typeof fetch, requests };
+  return { fetch: impl, requests };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -482,7 +480,7 @@ describe('createModel request body (fake HTTP)', () => {
   });
 
   it('end-to-end preset resolution drives thinking request fields (Kimi k2.6/k3, Z.ai always-on)', async () => {
-    const appHome = mkdtempSync(path.join(os.tmpdir(), 'cra2-llm-presets-'));
+    const appHome = makeTempDir('cra2-llm-presets');
     const service = createConfigService({ appHome, env: {}, homeDir: appHome });
     service.writeModels({
       default: 'Kimi/kimi-k2.6',

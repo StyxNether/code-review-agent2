@@ -1,6 +1,7 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { afterAll } from 'vitest';
 import type { EnvVarWriterPort } from '@cra2/core';
 import type { CliIo } from '../src/index.js';
 
@@ -82,8 +83,34 @@ export interface CliTestContext {
   env: Record<string, string | undefined>;
 }
 
-export function createCliTestContext(prefix = 'cra2-m6-cli-'): CliTestContext {
+const createdTempRoots = new Set<string>();
+
+export function createTempRoot(prefix = 'cra2-m6-cli-'): string {
   const root = mkdtempSync(path.join(tmpdir(), prefix));
+  createdTempRoots.add(root);
+  return root;
+}
+
+/** Removes temp roots created by this test file with Windows-friendly retries. */
+export function cleanupTempRoots(): void {
+  for (const root of [...createdTempRoots]) {
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+      createdTempRoots.delete(root);
+    } catch (error) {
+      process.stderr.write(
+        `[test-cleanup] 未能清理临时目录 ${root}：${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+  }
+}
+
+afterAll(() => {
+  cleanupTempRoots();
+});
+
+export function createCliTestContext(prefix = 'cra2-m6-cli-'): CliTestContext {
+  const root = createTempRoot(prefix);
   const home = path.join(root, 'home');
   const workspace = path.join(root, 'workspace');
   mkdirSync(home, { recursive: true });

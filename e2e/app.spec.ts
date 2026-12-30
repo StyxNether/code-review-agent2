@@ -5,10 +5,30 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 
 const TOKEN = 'e2e-token-123';
 
+const createdWorkspaces: string[] = [];
+
+function makeWorkspaceTemp(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  createdWorkspaces.push(dir);
+  return dir;
+}
+
+test.afterAll(() => {
+  for (const dir of createdWorkspaces.splice(0)) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
+    } catch (error) {
+      process.stderr.write(
+        `[e2e cleanup] 未能清理 ${dir}：${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+  }
+});
+
 test('critical path: onboarding → chat stream/tool/approval → diff → model switch → review → memory → settings', async ({
   page,
 }) => {
-  const workspace = mkdtempSync(path.join(tmpdir(), 'cra2-e2e-ws-'));
+  const workspace = makeWorkspaceTemp('cra2-e2e-ws-');
   mkdirSync(path.join(workspace, 'src'), { recursive: true });
   writeFileSync(path.join(workspace, 'buggy.py'), 'def divide(a, b):\n    return a / b\n');
   writeFileSync(path.join(workspace, 'src', 'nested.py'), 'def nested():\n    return 1\n');
@@ -498,7 +518,7 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
 test('tool output artifacts can be previewed and downloaded without leaking server paths', async ({
   page,
 }) => {
-  const workspace = mkdtempSync(path.join(tmpdir(), 'cra2-e2e-artifact-ws-'));
+  const workspace = makeWorkspaceTemp('cra2-e2e-artifact-ws-');
   const lines = Array.from(
     { length: 1600 },
     (_, index) => `big line ${String(index + 1).padStart(4, '0')} ${'x'.repeat(40)}`,
@@ -573,7 +593,7 @@ test('tool output artifacts can be previewed and downloaded without leaking serv
   expect(download.suggestedFilename()).toMatch(/^call_read_\d+\.txt$/);
   const downloadPath = await download.path();
   expect(downloadPath).not.toBeNull();
-  const downloaded = readFileSync(downloadPath as string, 'utf8');
+  const downloaded = readFileSync(downloadPath, 'utf8');
   expect(downloaded.length).toBeGreaterThan(64 * 1024);
   expect(downloaded).toContain('big-output.txt');
   expect(downloaded).toContain('big line 0001');
@@ -992,7 +1012,7 @@ test('right panel collapse persists, expands the main column, and works from the
 test('narrow viewport avoids horizontal overflow and keeps the chat key path usable', async ({
   page,
 }) => {
-  const workspace = mkdtempSync(path.join(tmpdir(), 'cra2-e2e-narrow-ws-'));
+  const workspace = makeWorkspaceTemp('cra2-e2e-narrow-ws-');
   writeFileSync(path.join(workspace, 'note.txt'), 'narrow test\n');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/?token=${TOKEN}`);
