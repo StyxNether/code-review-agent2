@@ -14,14 +14,14 @@ export { isInsideDirectory, isTestTmpRootPath, resolveTestTmpRoot, type TestTmpR
 export const TEST_TMP_ROOT = resolveTestTmpRoot(process.env.CRA2_CORE_TEST_TMP_ROOT);
 
 /**
- * Removes a temp path with Windows-friendly retries. Paths outside os.tmpdir()
- * are refused so a bad caller can never delete repository/user directories.
- * Failures are logged instead of thrown so a transient EPERM (e.g. a killed
- * child process still releasing its cwd handle) cannot fail a test file; the
- * next run's global setup sweeps any remaining staging root.
+ * Removes a temp path with Windows-friendly retries. Paths outside the allowed
+ * temp root (default os.tmpdir()) are refused so a bad caller can never delete
+ * repository/user directories. Failures are logged instead of thrown so a
+ * transient EPERM (e.g. a killed child process still releasing its cwd handle)
+ * cannot fail a test file; the next run's global setup sweeps remaining roots.
  */
-export function removeTempPath(target: string): boolean {
-  if (!isInsideDirectory(os.tmpdir(), target)) {
+export function removeTempPath(target: string, baseDir: string = os.tmpdir()): boolean {
+  if (!isInsideDirectory(baseDir, target)) {
     process.stderr.write(`[test-cleanup] 拒绝清理临时目录之外的路径：${target}\n`);
     return false;
   }
@@ -62,7 +62,7 @@ export function removeStagingRoot(
       return false;
     }
   }
-  return removeTempPath(target);
+  return removeTempPath(target, options.tmpDir ?? os.tmpdir());
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -77,12 +77,23 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+export interface SweepStaleRunsOptions {
+  /** Base directory to scan (defaults to os.tmpdir()). */
+  tmpDir?: string;
+  /** Liveness probe override for deterministic tests. */
+  isProcessAlive?: (pid: number) => boolean;
+  /** Clock override for legacy-root age checks in tests. */
+  now?: () => number;
+}
+
 /**
  * Removes staging roots left by dead Vitest processes (crash/kill) without
  * touching roots owned by other concurrently running test processes.
  */
-export function sweepStaleRuns(): void {
-  const base = os.tmpdir();
+export function sweepStaleRuns(options: SweepStaleRunsOptions = {}): void {
+  const base = path.resolve(options.tmpDir ?? os.tmpdir());
+  const alive = options.isProcessAlive ?? isProcessAlive;
+  const now = options.now?.() ?? Date.now();
   let entries: string[];
   try {
     entries = readdirSync(base);
@@ -94,8 +105,8 @@ export function sweepStaleRuns(): void {
     if (entry === 'cra2-m2-tests') {
       // Legacy fixed staging root from older runs; remove once stale.
       try {
-        if (Date.now() - statSync(target).mtimeMs > 60 * 60 * 1000) {
-          removeTempPath(target);
+        if (now - statSync(target).mtimeMs > 60 * 60 * 1000) {
+          removeTempPath(target, base);
         }
       } catch {
         // Missing/unreadable legacy root is fine.
@@ -103,13 +114,13 @@ export function sweepStaleRuns(): void {
       continue;
     }
     const match = /^cra2-m2-tests-(\d+)$/.exec(entry);
-    if (match?.[1] === undefined || target === TEST_TMP_ROOT) {
+    if (match?.[1] === undefined) {
       continue;
     }
     const pid = Number(match[1]);
-    if (isProcessAlive(pid)) {
+    if (alive(pid)) {
       continue;
     }
-    removeStagingRoot(target);
+    removeStagingRoot(target, { tmpDir: base });
   }
 }

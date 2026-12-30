@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -8,6 +8,7 @@ import {
   removeStagingRoot,
   removeTempPath,
   resolveTestTmpRoot,
+  sweepStaleRuns,
   TEST_TMP_ROOT,
 } from './tmp-root.js';
 
@@ -97,6 +98,47 @@ describe('core test staging root whitelist', () => {
       writeFileSync(path.join(staging, 'tmp.txt'), 'x');
       expect(removeStagingRoot(staging, { tmpDir: allowed })).toBe(true);
       expect(existsSync(staging)).toBe(false);
+    } finally {
+      removeTempPath(parent);
+    }
+  });
+
+  it('sweeps dead-process staging roots while preserving live and current-run roots', () => {
+    const parent = mkdtempSync(path.join(tmpDir, 'cra2-tmp-root-sweep-'));
+    try {
+      const dead = path.join(parent, 'cra2-m2-tests-501');
+      const live = path.join(parent, 'cra2-m2-tests-502');
+      const current = path.join(parent, 'cra2-m2-tests-503');
+      const freshLegacy = path.join(parent, 'cra2-m2-tests');
+      for (const dir of [dead, live, current, freshLegacy]) {
+        mkdirSync(dir);
+        writeFileSync(path.join(dir, 'marker.txt'), 'x');
+      }
+      utimesSync(freshLegacy, 1_999_999_999, 1_999_999_999);
+      // The sweep only matches the exact legacy basename, so use a separate
+      // base directory to exercise old-legacy cleanup safely.
+      const legacyBase = path.join(parent, 'legacy');
+      mkdirSync(legacyBase);
+      const staleLegacy = path.join(legacyBase, 'cra2-m2-tests');
+      mkdirSync(staleLegacy);
+      const oldSeconds = 10_000;
+      utimesSync(staleLegacy, oldSeconds, oldSeconds);
+
+      sweepStaleRuns({
+        tmpDir: parent,
+        isProcessAlive: (pid) => pid === 502 || pid === 503,
+        now: () => 2_000_000_000_000,
+      });
+      expect(existsSync(dead)).toBe(false);
+      expect(existsSync(live)).toBe(true);
+      expect(existsSync(current)).toBe(true);
+      expect(existsSync(freshLegacy)).toBe(true);
+
+      sweepStaleRuns({
+        tmpDir: legacyBase,
+        now: () => 10_000_000_000_000,
+      });
+      expect(existsSync(staleLegacy)).toBe(false);
     } finally {
       removeTempPath(parent);
     }
