@@ -16,8 +16,10 @@ export const EVAL_HELP = `用法：cra2 eval [选项]
 core 服务 + 脚本化假模型执行 review/agent 任务，检查确定性断言、输出契约、
 trace（工具调用约束、无死循环、审批行为）与成本/缓存/耗时，输出 JSON 或
 Markdown 报告。评测用例属于可信配置（--cases-dir/--fixture 可加载外部 JSON）：
-review 输入路径限制在临时工作区内；声明 allowExec 的 agent 用例会按权限模式
-在临时工作区执行本地命令。
+review 输入路径限制在临时工作区内；review 用例可通过 request.allowExec（默认
+false）开启 run_command，并按 permissionMode/headless 规则在临时工作区执行；
+agent 用例使用完整工具集（不读取 allowExec），命令工具受 permissionMode/headless/
+approvalPolicy 约束、cwd 限定在临时工作区。
 
 选项：
       --fixture <name|file>   只运行指定用例（id、文件名或 JSON 文件路径）

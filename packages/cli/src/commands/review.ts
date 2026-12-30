@@ -163,6 +163,16 @@ export async function runReview(
           ...(deps.clock !== undefined ? { clock: deps.clock } : {}),
         })
       : undefined;
+    if (memory !== undefined) {
+      try {
+        const expiry = await memory.expireDue();
+        if (expiry.mirrorStale) {
+          io.stderr('警告：记忆 TTL 到期后 Markdown 镜像再生失败（已标记为陈旧）\n');
+        }
+      } catch (error) {
+        io.stderr(`警告：记忆 TTL 到期扫描失败：${formatErrorMessage(error)}\n`);
+      }
+    }
     const runner = createRuntimeReviewRunner({
       storage,
       context,

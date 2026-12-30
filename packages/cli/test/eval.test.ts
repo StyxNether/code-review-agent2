@@ -56,6 +56,27 @@ describe('cra2 eval', () => {
     expect('cachedTokens' in (stdinCase?.usage ?? {})).toBe(false);
     expect(report.totals.cachedTokens).toBeGreaterThan(0);
     expect(report.totals.cachedUnknownCases).toBe(1);
+    const cachedKnownCases = report.cases.filter((item) => item.usage.cachedTokens !== undefined);
+    expect(cachedKnownCases.length).toBeGreaterThan(0);
+    expect(report.cases.some((item) => item.usage.cachedTokens === undefined)).toBe(true);
+    for (const item of cachedKnownCases) {
+      expect(item.usage.cachedInputTokens).toBe(item.usage.inputTokens);
+    }
+    const expectedCachedTokens = cachedKnownCases.reduce(
+      (sum, item) => sum + (item.usage.cachedTokens ?? 0),
+      0,
+    );
+    const expectedCachedInputTokens = cachedKnownCases.reduce(
+      (sum, item) => sum + (item.usage.cachedInputTokens ?? 0),
+      0,
+    );
+    expect(report.totals.cachedTokens).toBe(expectedCachedTokens);
+    expect(report.totals.cachedInputTokens).toBe(expectedCachedInputTokens);
+    expect(report.totals.inputTokens).toBeGreaterThan(expectedCachedInputTokens);
+    expect(report.totals.cacheHitRate).toBeCloseTo(expectedCachedTokens / expectedCachedInputTokens);
+    expect(report.totals.cacheHitRate).toBeGreaterThan(
+      expectedCachedTokens / report.totals.inputTokens,
+    );
 
     const denyCase = report.cases.find((item) => item.id === 'agent-approval-deny');
     expect(denyCase?.trace.approvalDenied).toBe(1);
@@ -86,6 +107,15 @@ describe('cra2 eval', () => {
       perFile?.checks.some((item) => item.name === 'review.singleResultRendering' && item.passed),
     ).toBe(true);
   }, 30_000);
+
+  it('documents review-only allowExec and agent permission controls in --help', async () => {
+    const io = new FakeCliIo({ env: {}, cwd: process.cwd() });
+    const code = await runCli(['eval', '--help'], io, { clock: FIXED_CLOCK });
+    expect(code).toBe(0);
+    expect(io.stdoutText).toContain('review 用例可通过 request.allowExec');
+    expect(io.stdoutText).toContain('agent 用例使用完整工具集（不读取 allowExec）');
+    expect(io.stdoutText).not.toContain('声明 allowExec 的 agent 用例');
+  });
 
   it('renders a Markdown report and filters with --fixture', async () => {
     const io = new FakeCliIo({ env: {}, cwd: process.cwd() });
@@ -178,6 +208,12 @@ describe('cra2 eval', () => {
       };
     }, 'agent-edit-file');
     expect(badAsk.stderrText).toContain('approvalPolicy');
+
+    const agentAllowExec = await runSingle((fixture) => {
+      fixture.request = { task: '写入', allowExec: true };
+    }, 'agent-edit-file');
+    expect(agentAllowExec.stderrText).toContain('未知字段');
+    expect(agentAllowExec.stderrText).toContain('allowExec');
 
     const dupRoot = makeTempDir();
     const dup = loadFixture('review-stdin-clean');

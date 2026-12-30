@@ -165,9 +165,26 @@ function toUsageSummary(usage: UsageSummary): EvalUsageSummary {
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,
     ...(usage.cachedTokens !== undefined ? { cachedTokens: usage.cachedTokens } : {}),
+    ...(usage.cachedInputTokens !== undefined
+      ? { cachedInputTokens: usage.cachedInputTokens }
+      : {}),
     ...(usage.cacheHitRate !== undefined ? { cacheHitRate: usage.cacheHitRate } : {}),
     ...(usage.reasoningTokens !== undefined ? { reasoningTokens: usage.reasoningTokens } : {}),
   };
+}
+
+/** Input-token weight of one case for aggregate cache-hit rates (cached-known cases only). */
+function cachedInputWeight(usage: EvalUsageSummary): number {
+  if (usage.cachedTokens === undefined) {
+    return 0;
+  }
+  if (usage.cachedInputTokens !== undefined) {
+    return usage.cachedInputTokens;
+  }
+  if (usage.cacheHitRate !== undefined && usage.cacheHitRate > 0) {
+    return Math.round(usage.cachedTokens / usage.cacheHitRate);
+  }
+  return usage.inputTokens;
 }
 
 function evaluateContractChecks(
@@ -1109,7 +1126,7 @@ function aggregateUsage(cases: readonly EvalCaseReport[]): EvalUsageSummary {
     if (item.usage.cachedTokens !== undefined) {
       cachedKnownCases += 1;
       cachedTokens += item.usage.cachedTokens;
-      cachedInputTokens += item.usage.inputTokens;
+      cachedInputTokens += cachedInputWeight(item.usage);
     }
     if (item.usage.reasoningTokens !== undefined) {
       hasReasoning = true;
@@ -1124,6 +1141,7 @@ function aggregateUsage(cases: readonly EvalCaseReport[]): EvalUsageSummary {
     ...(cachedKnownCases > 0
       ? {
           cachedTokens,
+          cachedInputTokens,
           ...(cachedInputTokens > 0
             ? { cacheHitRate: Math.min(1, cachedTokens / cachedInputTokens) }
             : {}),

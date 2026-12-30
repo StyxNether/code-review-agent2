@@ -152,6 +152,8 @@ export interface EvalUsageSummary {
   inputTokens: number;
   outputTokens: number;
   cachedTokens?: number;
+  /** Input tokens of calls whose provider reported cached tokens (hit-rate denominator). */
+  cachedInputTokens?: number;
   cacheHitRate?: number;
   reasoningTokens?: number;
   /** Number of cases in an aggregate whose provider usage omitted cached tokens. */
