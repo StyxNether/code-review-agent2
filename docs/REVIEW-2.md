@@ -109,7 +109,7 @@ PPT 技术要求（Agent 循环、工具系统、CLI/Web 入口、上下文与�
 | 未关闭评审意见 | 0 | 4 轮复核通过；仅余少量不影响通过的 nit（未列为未关闭问题） |
 | 全量门禁 | 7/7 exit 0 | install / typecheck / lint / test / build / e2e / eval |
 | 单元测试 | 733 passed | 五个包的 `Tests` 行合计 65 + 96 + 466 + 52 + 54 |
-| Playwright e2e | 11 passed | 见 §9.4 |
+| Playwright e2e | 11 passed | 见 §9.3 |
 | eval | 退出码 0 | 离线用例逐个 PASS（含 `review-stdin-clean` 等） |
 
 原始发现 47 与分类的核对关系：47 = 30 个分诊候选覆盖的 34 条原始发现（合并 4 条重复：3→1 与两组 2→1 共减少 4 条）+ 12 条分诊驳回覆盖的 13 条原始发现（含 Design §9.4 2→1 合并）。
@@ -591,3 +591,15 @@ packages/cli build: Done
 - 全量门禁 7 项全部 exit 0：单元测试 **733 passed**、Playwright e2e **11 passed**、eval 9 个离线用例通过、构建与类型/Lint 通过。
 - 改动已按逻辑单元整理为 12 个 Conventional Commits（另加本报告提交），**仅本地提交、未 push**；工作区无未提交的跟踪改动；未提交本地辅助物；未包含真实密钥、个人信息或本机用户路径。
 - 结论：**第二轮总审查与测试通过，可交付；H1 当前无后续断点，等待用户指示是否推送及后续任务。**
+
+---
+
+## 12. 编排器收尾复核与真实模型 smoke（主会话补记，2026-12-30）
+
+- **全量门禁复跑**（工作流提交后由主会话独立执行）：`pnpm install --frozen-lockfile --offline`、`pnpm typecheck`、`pnpm lint`、`pnpm test`（**733 passed**：protocol 65 / web 96 / core 466 / server 52 / cli 54）、`pnpm build`（Vite JS 612.39 kB，gzip 187.36 kB）、`pnpm test:e2e`（Playwright **11 passed**，22.1s）、`node packages/cli/dist/main.js eval`（9 个离线用例 PASS）全部退出码 0；工作区干净。
+- **真实模型 smoke**（用户明确授权，仅少量低频最小调用，控制成本；只由主会话手动执行，不进入自动化测试套件）：
+  - Provider / 模型：DeepSeek `deepseek-flash`（`DeepSeek/deepseek-flash`，`https://api.deepseek.com`）。
+  - 凭证与隔离：从本机 ZCode 供应商配置读取已有 key，仅在进程内通过 `CRA2_DEEPSEEK_API_KEY` 环境变量注入；使用临时 `CRA2_HOME`（内含不含 key 的 `models.json`）；未写入仓库、日志或持久配置；临时目录验证完成后已移入回收站；仓库工作区保持干净。
+  - `node packages/cli/dist/main.js config test --json`：退出码 0，`status=ok`，`model=deepseek-flash`，`modelRef=DeepSeek/deepseek-flash`，约 2.0s（1 次最小连通性请求）。
+  - `node packages/cli/dist/main.js review examples/buggy.py --json --permission auto --max-rounds 4`：退出码 1（`--json` 且检出【严重】问题的预期退出码），约 4.1s；返回单个文件 4 条 findings（含 `buggy.py:11` 严重问题：空序列触发 `ZeroDivisionError` 等），summary 为“审查了 buggy.py 共 26 行，发现 3 个确定的严重/一般缺陷（空序列除零、查找失败静默回退、裸 except 吞异常）及 1 条建议性改进项”。静态审查、未启用 `--allow-exec`、无真实命令执行或文件改动。
+- **推送与最终状态**：编排器复核通过后已将本轮全部提交推送 `origin/main`；最终 HEAD 与推送结果记录在本地 `docs/PROGRESS.md`。原报告 §10 中“未重跑全量门禁 / 未执行 git push”为工作流收尾时点状态，现已由本节复核与推送结果覆盖。
