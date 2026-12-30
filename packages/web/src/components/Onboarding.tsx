@@ -6,8 +6,13 @@ import type {
   ProbeResultDto,
   ProviderPresetModel,
 } from '@cra2/protocol';
-import { ApiClientError, api } from '../api';
+import { api } from '../api';
 import { formatExactTokens, formatTokenCount, presetModelsToEntries } from '../model-drafts';
+import {
+  finishOnboarding,
+  testOnboardingConnection,
+  type OnboardingActionDeps,
+} from '../onboarding-actions';
 
 export interface OnboardingProps {
   bootstrap: BootstrapResponse;
@@ -15,13 +20,6 @@ export interface OnboardingProps {
 }
 
 const STEPS = ['选择供应商', 'API Key 与存储方式', '默认模型', '测试并启动'];
-
-function errorText(error: unknown): string {
-  if (error instanceof ApiClientError) {
-    return error.message;
-  }
-  return error instanceof Error ? error.message : String(error);
-}
 
 function presetModelMeta(model: ProviderPresetModel): string[] {
   const parts: string[] = [];
@@ -104,44 +102,26 @@ export function Onboarding({ bootstrap, onComplete }: OnboardingProps): ReactNod
     };
   }
 
-  async function ensureSaved(): Promise<void> {
-    const request = buildRequest();
-    setBusy(true);
-    setError(null);
-    try {
-      await api.onboarding(request);
-      setSaved(true);
-    } catch (err) {
-      setError(errorText(err));
-      throw err;
-    } finally {
-      setBusy(false);
-    }
+  function actionDeps(): OnboardingActionDeps {
+    return {
+      buildRequest,
+      save: (request) => api.onboarding(request),
+      test: (targetModelRef) => api.testConfig({ modelRef: targetModelRef }),
+      complete: onComplete,
+      getModelRef: () => modelRef,
+      setError,
+      setBusy,
+      setSaved,
+      setProbe,
+    };
   }
 
   async function handleTest(): Promise<void> {
-    setProbe(null);
-    try {
-      await ensureSaved();
-      setBusy(true);
-      const result = await api.testConfig({ modelRef });
-      setProbe(result);
-    } catch (err) {
-      if (err instanceof ApiClientError) {
-        setError(errorText(err));
-      }
-    } finally {
-      setBusy(false);
-    }
+    await testOnboardingConnection(actionDeps());
   }
 
   async function handleFinish(): Promise<void> {
-    try {
-      await ensureSaved();
-      await onComplete();
-    } catch {
-      // Error already surfaced by ensureSaved.
-    }
+    await finishOnboarding(actionDeps());
   }
 
   const canNext =

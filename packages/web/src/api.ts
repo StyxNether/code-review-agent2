@@ -249,10 +249,13 @@ export const api = {
   memoryDetail(id: string): Promise<{ memory: MemoryEntry; events: MemoryEvent[] }> {
     return request(`/api/memory/${encodeURIComponent(id)}`);
   },
-  patchMemory(id: string, patch: MemoryPatchRequest): Promise<{ memory: MemoryEntry }> {
+  patchMemory(
+    id: string,
+    patch: MemoryPatchRequest,
+  ): Promise<{ memory: MemoryEntry; mirrorStale: boolean }> {
     return request(`/api/memory/${encodeURIComponent(id)}`, jsonInit('PATCH', patch));
   },
-  deleteMemory(id: string): Promise<{ memory: MemoryEntry }> {
+  deleteMemory(id: string): Promise<{ memory: MemoryEntry; mirrorStale: boolean }> {
     return request(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
   searchMemory(

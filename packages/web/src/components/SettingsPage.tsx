@@ -22,6 +22,11 @@ import {
   type ModelDraft,
 } from '../model-drafts';
 import { diffSettings, isSettingsPatchEmpty } from '../settings-patch';
+import {
+  settingsDraftsFromSettings,
+  settingsFromDrafts,
+  type SettingsDrafts,
+} from '../settings-drafts';
 
 interface ProviderDraft {
   name: string;
@@ -94,6 +99,7 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
   const [snapshot, setSnapshot] = useState<ConfigSnapshot | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [initialSettings, setInitialSettings] = useState<Settings | null>(null);
+  const [settingsDrafts, setSettingsDrafts] = useState<SettingsDrafts | null>(null);
   const [providers, setProviders] = useState<ProviderDraft[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [busy, setBusy] = useState(false);
@@ -132,6 +138,7 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
     setSnapshot(next);
     setSettings(next.settings);
     setInitialSettings(next.settings);
+    setSettingsDrafts(settingsDraftsFromSettings(next.settings));
     setDefaultModel(next.models?.default ?? '');
     setProviders(draftFromSnapshot(next));
     invalidateModelRefresh();
@@ -142,6 +149,7 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
     setSnapshot(next);
     setSettings(next.settings);
     setInitialSettings(next.settings);
+    setSettingsDrafts(settingsDraftsFromSettings(next.settings));
   }
 
   /** Refreshes persisted models without discarding unsaved settings drafts. */
@@ -258,12 +266,19 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
   }
 
   async function saveSettings(): Promise<void> {
-    if (settings === null) {
+    if (settings === null || settingsDrafts === null) {
       return;
     }
     setError(null);
     setNotice(null);
-    const patch = diffSettings(initialSettings ?? settings, settings);
+    let nextSettings: Settings;
+    try {
+      nextSettings = settingsFromDrafts(settings, settingsDrafts);
+    } catch (err) {
+      setError(errorText(err));
+      return;
+    }
+    const patch = diffSettings(initialSettings ?? nextSettings, nextSettings);
     if (isSettingsPatchEmpty(patch)) {
       setNotice('设置未变化');
       return;
@@ -587,7 +602,7 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
     });
   }
 
-  if (snapshot === null || settings === null) {
+  if (snapshot === null || settings === null || settingsDrafts === null) {
     return (
       <div className="page">
         <h1>设置</h1>
@@ -650,17 +665,12 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
             <span>上下文压缩阈值（0–1）</span>
             <input
               className="input"
-              type="number"
-              min="0.1"
-              max="1"
-              step="0.05"
+              type="text"
+              inputMode="decimal"
               aria-label="上下文压缩阈值"
-              value={settings.compaction.threshold}
+              value={settingsDrafts.threshold}
               onChange={(event) =>
-                setSettings({
-                  ...settings,
-                  compaction: { ...settings.compaction, threshold: Number(event.target.value) },
-                })
+                setSettingsDrafts({ ...settingsDrafts, threshold: event.target.value })
               }
             />
           </label>
@@ -668,17 +678,12 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
             <span>命令超时（毫秒）</span>
             <input
               className="input"
-              type="number"
-              min="1"
-              max="600000"
-              step="1000"
+              type="text"
+              inputMode="numeric"
               aria-label="命令超时"
-              value={settings.command.timeoutMs}
+              value={settingsDrafts.timeoutMs}
               onChange={(event) =>
-                setSettings({
-                  ...settings,
-                  command: { ...settings.command, timeoutMs: Number(event.target.value) },
-                })
+                setSettingsDrafts({ ...settingsDrafts, timeoutMs: event.target.value })
               }
             />
             <small className="field-hint">优先级：工具 timeout_ms &gt; 此处 &gt; CRA2_EXEC_TIMEOUT（秒）&gt; 120000ms</small>
@@ -688,30 +693,22 @@ export function SettingsPage({ onSaved, presets = [] }: SettingsPageProps): Reac
             <div className="inline-pair">
               <input
                 className="input"
-                type="number"
-                min="1"
-                max="50"
+                type="text"
+                inputMode="numeric"
                 aria-label="默认轮次"
-                value={settings.rounds.default}
+                value={settingsDrafts.roundsDefault}
                 onChange={(event) =>
-                  setSettings({
-                    ...settings,
-                    rounds: { ...settings.rounds, default: Number(event.target.value) },
-                  })
+                  setSettingsDrafts({ ...settingsDrafts, roundsDefault: event.target.value })
                 }
               />
               <input
                 className="input"
-                type="number"
-                min="1"
-                max="50"
+                type="text"
+                inputMode="numeric"
                 aria-label="轮次上限"
-                value={settings.rounds.limit}
+                value={settingsDrafts.roundsLimit}
                 onChange={(event) =>
-                  setSettings({
-                    ...settings,
-                    rounds: { ...settings.rounds, limit: Number(event.target.value) },
-                  })
+                  setSettingsDrafts({ ...settingsDrafts, roundsLimit: event.target.value })
                 }
               />
             </div>

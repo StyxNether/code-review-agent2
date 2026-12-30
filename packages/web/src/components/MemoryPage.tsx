@@ -8,6 +8,8 @@ import type {
   WorkspaceDto,
 } from '@cra2/protocol';
 import { ApiClientError, api } from '../api';
+import { createLatestRequestGate, type LatestRequestGate } from '../latest-request';
+import { runMemoryMutation } from '../memory-actions';
 
 export interface MemoryPageProps {
   workspaces: WorkspaceDto[];
@@ -65,27 +67,100 @@ export function MemoryPage({ workspaces }: MemoryPageProps): ReactNode {
   const [eventsByMemory, setEventsByMemory] = useState<Record<string, MemoryEvent[]>>({});
   const displayedMemories = searchResult !== null ? searchResult.entries : memories;
 
+  const loadGateRef = useRef<LatestRequestGate | null>(null);
+  if (loadGateRef.current === null) {
+    loadGateRef.current = createLatestRequestGate();
+  }
+  const loadGate = loadGateRef.current;
+  const searchGateRef = useRef<LatestRequestGate | null>(null);
+  if (searchGateRef.current === null) {
+    searchGateRef.current = createLatestRequestGate();
+  }
+  const searchGate = searchGateRef.current;
+  const aliveRef = useRef(true);
+  const eventSeqRef = useRef<Record<string, number>>({});
+  const filtersRef = useRef({ scope, projectId, includeQuarantined, includeDeleted });
+  filtersRef.current = { scope, projectId, includeQuarantined, includeDeleted };
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      loadGate.invalidate();
+      searchGate.invalidate();
+    };
+  }, [loadGate, searchGate]);
+
   const loadMemories = useCallback(async () => {
+    const filters = filtersRef.current;
+    const seq = loadGate.next();
     setLoading(true);
     setError(null);
     try {
       const res = await api.memories({
-        scope,
-        ...(projectId.trim() !== '' ? { projectId: projectId.trim() } : {}),
-        includeQuarantined,
-        includeDeleted,
+        scope: filters.scope,
+        ...(filters.projectId.trim() !== '' ? { projectId: filters.projectId.trim() } : {}),
+        includeQuarantined: filters.includeQuarantined,
+        includeDeleted: filters.includeDeleted,
       });
+      if (!loadGate.isCurrent(seq)) {
+        return;
+      }
       setMemories(res.memories);
     } catch (err) {
+      if (!loadGate.isCurrent(seq)) {
+        return;
+      }
       setError(errorText(err));
     } finally {
-      setLoading(false);
+      if (loadGate.isCurrent(seq)) {
+        setLoading(false);
+      }
     }
-  }, [scope, projectId, includeQuarantined, includeDeleted]);
+  }, [loadGate]);
+
+  const runSearch = useCallback(
+    async (query: string): Promise<void> => {
+      const filters = filtersRef.current;
+      const seq = searchGate.next();
+      try {
+        const res = await api.searchMemory(query, {
+          ...(filters.scope !== 'all' ? { scope: filters.scope } : {}),
+          ...(filters.projectId.trim() !== '' ? { projectId: filters.projectId.trim() } : {}),
+        });
+        if (!searchGate.isCurrent(seq)) {
+          return;
+        }
+        setSearchResult(res);
+      } catch (err) {
+        if (!searchGate.isCurrent(seq)) {
+          return;
+        }
+        setError(errorText(err));
+      }
+    },
+    [searchGate],
+  );
 
   useEffect(() => {
+    // Filter changes invalidate in-flight list/search responses and clear the
+    // previous search view immediately so stale rows never leak across filters.
+    loadGate.invalidate();
+    searchGate.invalidate();
+    setMemories([]);
+    setSearchResult(null);
     void loadMemories();
-  }, [loadMemories]);
+  }, [
+    scope,
+    projectId,
+    includeQuarantined,
+    includeDeleted,
+    loadGate,
+    loadMemories,
+    searchGate,
+  ]);
 
   async function handleCreate(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -107,7 +182,11 @@ export function MemoryPage({ workspaces }: MemoryPageProps): ReactNode {
         content: newContent.trim(),
         evidence,
       });
-      setNotice(`已写入记忆 ${res.memory.id}（${res.action}）`);
+      setNotice(
+        res.mirrorStale
+          ? `已写入记忆 ${res.memory.id}（${res.action}）；Markdown 镜像重建失败，已标记为陈旧（SQLite 真源不受影响）`
+          : `已写入记忆 ${res.memory.id}（${res.action}）`,
+      );
       setNewContent('');
       setNewEvidence('');
       await loadMemories();
@@ -119,42 +198,33 @@ export function MemoryPage({ workspaces }: MemoryPageProps): ReactNode {
   async function handleSearch(event: FormEvent): Promise<void> {
     event.preventDefault();
     if (searchQuery.trim() === '') {
+      searchGate.invalidate();
       setSearchResult(null);
       return;
     }
     setError(null);
-    try {
-      const res = await api.searchMemory(searchQuery.trim(), {
-        ...(scope !== 'all' ? { scope } : {}),
-        ...(projectId.trim() !== '' ? { projectId: projectId.trim() } : {}),
-      });
-      setSearchResult(res);
-    } catch (err) {
-      setError(errorText(err));
-    }
+    await runSearch(searchQuery.trim());
   }
 
-  async function mutate(action: () => Promise<unknown>, message: string): Promise<void> {
-    setError(null);
-    setNotice(null);
-    try {
-      await action();
-      setNotice(message);
-      await loadMemories();
-      if (searchQuery.trim() !== '') {
-        const res = await api.searchMemory(searchQuery.trim(), {
-          ...(scope !== 'all' ? { scope } : {}),
-          ...(projectId.trim() !== '' ? { projectId: projectId.trim() } : {}),
-        });
-        setSearchResult(res);
-      }
-    } catch (err) {
-      setError(errorText(err));
-    }
+  async function mutate(action: () => Promise<unknown>, message: string): Promise<boolean> {
+    return runMemoryMutation({
+      action,
+      successMessage: message,
+      refresh: async () => {
+        await loadMemories();
+        const latestQuery = searchQueryRef.current.trim();
+        if (latestQuery !== '') {
+          await runSearch(latestQuery);
+        }
+      },
+      setError,
+      setNotice,
+    });
   }
 
   async function toggleEvents(id: string): Promise<void> {
     if (eventsByMemory[id] !== undefined) {
+      eventSeqRef.current[id] = (eventSeqRef.current[id] ?? 0) + 1;
       setEventsByMemory((prev) => {
         const next = { ...prev };
         delete next[id];
@@ -162,10 +232,18 @@ export function MemoryPage({ workspaces }: MemoryPageProps): ReactNode {
       });
       return;
     }
+    const seq = (eventSeqRef.current[id] ?? 0) + 1;
+    eventSeqRef.current[id] = seq;
     try {
       const detail = await api.memoryDetail(id);
+      if (!aliveRef.current || eventSeqRef.current[id] !== seq) {
+        return;
+      }
       setEventsByMemory((prev) => ({ ...prev, [id]: detail.events }));
     } catch (err) {
+      if (!aliveRef.current || eventSeqRef.current[id] !== seq) {
+        return;
+      }
       setError(errorText(err));
     }
   }
@@ -264,6 +342,7 @@ export function MemoryPage({ workspaces }: MemoryPageProps): ReactNode {
               type="button"
               className="btn"
               onClick={() => {
+                searchGate.invalidate();
                 setSearchResult(null);
                 setSearchQuery('');
               }}
@@ -417,7 +496,12 @@ export function MemoryPage({ workspaces }: MemoryPageProps): ReactNode {
                         void mutate(
                           () => api.patchMemory(memory.id, { content: editContent.trim() }),
                           '记忆内容已更新',
-                        ).then(() => setEditingId(null))
+                        ).then((ok) => {
+                          if (ok) {
+                            setEditingId(null);
+                            setEditContent('');
+                          }
+                        })
                       }
                     >
                       保存
