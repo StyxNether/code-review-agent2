@@ -1,9 +1,10 @@
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TOOL_ARTIFACT_MAX_BYTES } from '@cra2/protocol';
 import {
   readToolArtifact,
+  safeFileSegment,
   TOOL_ARTIFACT_READ_MAX_BYTES,
   writeToolArtifact,
 } from '../src/index.js';
@@ -72,6 +73,30 @@ describe('readToolArtifact', () => {
     }
     // The 120-character boundary is accepted by the whitelist.
     expect(readToolArtifact(dataDir, 'sess_1', 'a'.repeat(120))).toEqual({ kind: 'not_found' });
+  });
+
+  it('sanitizes dot segments and keeps written artifacts strictly inside artifacts/', () => {
+    expect(safeFileSegment('..')).toBe('unknown');
+    expect(safeFileSegment('.')).toBe('unknown');
+    expect(safeFileSegment('.._')).toBe('unknown');
+    expect(safeFileSegment('_.._')).toBe('unknown');
+    expect(safeFileSegment('..', 'fallback')).toBe('fallback');
+    expect(safeFileSegment('../..')).toBe('.._..');
+
+    const dataDir = makeDataDir('artifact-traversal');
+    const artifactsRoot = path.join(path.resolve(dataDir), 'artifacts');
+    for (const sessionId of ['..', '.', '.._', '_.._']) {
+      const written = writeToolArtifact(dataDir, sessionId, 'call_1', 'safe');
+      const resolved = path.resolve(written);
+      expect(resolved.startsWith(`${artifactsRoot}${path.sep}`), sessionId).toBe(true);
+      expect(path.relative(artifactsRoot, resolved).startsWith('..'), sessionId).toBe(false);
+      expect(existsSync(path.join(dataDir, 'call_1.txt')), sessionId).toBe(false);
+      expect(existsSync(resolved), sessionId).toBe(true);
+      expect(readToolArtifact(dataDir, sessionId, 'call_1')).toEqual({
+        kind: 'invalid_id',
+        field: 'sessionId',
+      });
+    }
   });
 
   it('stores invalid ids under non-addressable segments that cannot collide with valid ids', () => {

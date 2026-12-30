@@ -24,11 +24,7 @@ import type { PatchJournalStore } from '../storage/patch-journal.js';
 import type { SnapshotStore } from '../storage/snapshot-store.js';
 import { normalizeForCompare } from '../workspace/path-utils.js';
 import type { ResolvedWorkspacePath, Workspace } from '../workspace/workspace.js';
-import {
-  TOOL_OUTPUT_MAX_BYTES,
-  truncateToolContent,
-  writeToolArtifact,
-} from './artifacts.js';
+import { finalizeToolResult, TOOL_OUTPUT_MAX_BYTES } from './artifacts.js';
 import { errorResult, type ToolContext, type ToolDef } from './types.js';
 
 export interface ToolExecutionRequest {
@@ -77,6 +73,8 @@ export interface ToolExecutorOptions {
   maxOutputBytes?: number;
   /** Injected clock for duration measurement. */
   now?: () => number;
+  /** Observability sink for non-fatal artifact spill/masking failures. */
+  onDiagnostic?: (message: string, error: unknown) => void;
 }
 
 interface PathContext {
@@ -321,6 +319,10 @@ const processLocks = new Map<string, Promise<void>>();
 export function createToolExecutor(options: ToolExecutorOptions = {}): ToolExecutor {
   const maxOutputBytes = options.maxOutputBytes ?? TOOL_OUTPUT_MAX_BYTES;
   const now = options.now ?? ((): number => Date.now());
+  const onDiagnostic = options.onDiagnostic;
+  const diagnostic = (message: string, error: unknown): void => {
+    onDiagnostic?.(message, error);
+  };
   const locks = processLocks;
 
   async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -366,65 +368,34 @@ export function createToolExecutor(options: ToolExecutorOptions = {}): ToolExecu
       startedAt: number,
     ): Promise<ToolExecutionOutcome> {
       throwIfAborted(request.signal);
-      let result = rawResult;
-      let persistedContent: string;
-      if (credential) {
-        if (rawResult.fullOutputPath !== undefined) {
-          try {
-            const full = readFileSync(rawResult.fullOutputPath, 'utf8');
-            writeFileSync(rawResult.fullOutputPath, maskCredentialContent(maskSecrets(full)), 'utf8');
-          } catch {
-            // Artifact sanitization is best-effort; persisted event/model text
-            // remains masked below regardless.
+      // Even non-credential tool output can contain obvious secret patterns
+      // (e.g. `echo sk-...`); mask them before artifacts/persistence while the
+      // raw `result.content` remains available to this run's model inference.
+      const sanitizeArtifact = credential
+        ? (content: string): string => maskCredentialContent(maskSecrets(content))
+        : (content: string): string => maskSecrets(content);
+      if (rawResult.fullOutputPath !== undefined) {
+        try {
+          const full = readFileSync(rawResult.fullOutputPath, 'utf8');
+          const sanitized = sanitizeArtifact(full);
+          if (sanitized !== full) {
+            writeFileSync(rawResult.fullOutputPath, sanitized, 'utf8');
           }
+        } catch (error) {
+          diagnostic('工具完整输出脱敏失败', error);
         }
-        const truncated = truncateToolContent(rawResult.content, maxOutputBytes);
-        if (truncated.truncated) {
-          let artifactPath: string | undefined;
-          try {
-            artifactPath = writeToolArtifact(
-              request.dataDir,
-              request.sessionId,
-              request.toolCallId,
-              maskCredentialContent(maskSecrets(rawResult.content)),
-            );
-          } catch {
-            artifactPath = undefined;
-          }
-          result = {
-            ...rawResult,
-            content: truncated.content,
-            truncated: true,
-            ...(artifactPath !== undefined
-              ? { fullOutputPath: rawResult.fullOutputPath ?? artifactPath }
-              : rawResult.fullOutputPath !== undefined
-                ? { fullOutputPath: rawResult.fullOutputPath }
-                : {}),
-          };
-        }
-        persistedContent = maskCredentialContent(maskSecrets(result.content));
-      } else {
-        const truncated = truncateToolContent(rawResult.content, maxOutputBytes);
-        if (truncated.truncated) {
-          let artifactPath = rawResult.fullOutputPath;
-          if (artifactPath === undefined) {
-            try {
-              artifactPath = writeToolArtifact(request.dataDir, request.sessionId, request.toolCallId, rawResult.content);
-            } catch {
-              artifactPath = undefined;
-            }
-          }
-          result = {
-            ...rawResult,
-            content: truncated.content,
-            truncated: true,
-            ...(artifactPath !== undefined ? { fullOutputPath: artifactPath } : {}),
-          };
-        } else {
-          result = { ...rawResult };
-        }
-        persistedContent = result.content;
       }
+      const result = finalizeToolResult(rawResult, {
+        dataDir: request.dataDir,
+        sessionId: request.sessionId,
+        callId: request.toolCallId,
+        maxBytes: maxOutputBytes,
+        sanitize: sanitizeArtifact,
+        ...(onDiagnostic !== undefined ? { onDiagnostic } : {}),
+      });
+      const persistedContent = credential
+        ? maskCredentialContent(maskSecrets(result.content))
+        : maskSecrets(result.content);
     const durationMs = Math.max(0, now() - startedAt);
     const preview = maskSecrets(persistedContent).slice(0, 600);
     await request.emitDurable({

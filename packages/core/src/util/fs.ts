@@ -11,7 +11,11 @@ export function sha256Hex(data: Buffer | string): string {
 /** Replaces characters that are unsafe in artifact file names. */
 export function safeFileSegment(value: string, fallback = 'unknown'): string {
   const cleaned = value.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
-  return cleaned === '' ? fallback : cleaned.slice(0, 120);
+  // A sanitized segment must never collapse to a dot segment (path traversal).
+  if (cleaned === '' || cleaned === '.' || cleaned === '..') {
+    return fallback;
+  }
+  return cleaned.slice(0, 120);
 }
 
 /** File-name segment for tool-output artifacts (≤ 120 chars). */

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { TOOL_ARTIFACT_MAX_BYTES, ToolArtifactIdSchema, type ToolResult } from '@cra2/protocol';
 import { detectUnsupported } from '../files/binary.js';
 import { artifactFileSegment, safeFileSegment } from '../util/fs.js';
+import { truncateUtf8HeadTail } from '../util/utf8.js';
 import { isPathInside, normalizeForCompare } from '../workspace/path-utils.js';
 
 export const TOOL_OUTPUT_MAX_BYTES = 64 * 1024;
@@ -15,16 +16,12 @@ export interface TruncateResult {
 /** Head + tail truncation for tool output bound for the model (≤ 64 KiB default). */
 export function truncateToolContent(content: string, maxBytes = TOOL_OUTPUT_MAX_BYTES): TruncateResult {
   const buffer = Buffer.from(content, 'utf8');
-  if (buffer.length <= maxBytes) {
+  const parts = truncateUtf8HeadTail(buffer, maxBytes);
+  if (!parts.truncated) {
     return { content, truncated: false };
   }
-  const headBytes = Math.floor(maxBytes / 2);
-  const tailBytes = maxBytes - headBytes;
-  const head = buffer.subarray(0, headBytes).toString('utf8');
-  const tail = buffer.subarray(buffer.length - tailBytes).toString('utf8');
-  const omitted = buffer.length - headBytes - tailBytes;
   return {
-    content: `${head}\n… [输出已截断，省略 ${omitted} 字节] …\n${tail}`,
+    content: `${parts.head}\n… [输出已截断，省略 ${parts.omittedBytes} 字节] …\n${parts.tail}`,
     truncated: true,
   };
 }
@@ -38,23 +35,38 @@ export function writeToolArtifact(
 ): string {
   const sessionSegment = safeFileSegment(sessionId, 'default');
   const callSegment = artifactFileSegment(callId, 'call');
-  const directory = path.join(dataDir, 'artifacts', sessionSegment);
+  const artifactsRoot = path.resolve(dataDir, 'artifacts');
+  const directory = path.resolve(artifactsRoot, sessionSegment);
+  const filePath = path.resolve(directory, `${callSegment}.txt`);
+  if (
+    !isStrictlyInside(directory, artifactsRoot) ||
+    !isStrictlyInside(filePath, directory)
+  ) {
+    throw new Error(`非法的 artifact 路径段：sessionId=${sessionId} callId=${callId}`);
+  }
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const filePath = path.join(directory, `${callSegment}.txt`);
   writeFileSync(filePath, content, 'utf8');
   return filePath;
 }
+
+export const ARTIFACT_WRITE_FAILED_NOTICE = '完整输出保存失败，仅返回截断内容';
 
 export interface FinalizeOptions {
   dataDir: string;
   sessionId: string;
   callId: string;
   maxBytes?: number;
+  /** Optional transform applied to the spilled artifact (e.g. secret masking). */
+  sanitize?: (content: string) => string;
+  /** Observability sink when spilling the full output fails. */
+  onDiagnostic?: (message: string, error: unknown) => void;
 }
 
 /**
  * Enforces the unified tool output cap: oversized content is truncated and the
- * full text is spilled to an artifact file outside the workspace.
+ * full text is spilled to an artifact file outside the workspace. Artifact
+ * spill failures are reported through `onDiagnostic` and appended to the
+ * result text instead of being swallowed.
  */
 export function finalizeToolResult(result: ToolResult, options: FinalizeOptions): ToolResult {
   const maxBytes = options.maxBytes ?? TOOL_OUTPUT_MAX_BYTES;
@@ -63,16 +75,28 @@ export function finalizeToolResult(result: ToolResult, options: FinalizeOptions)
     return result;
   }
   let fullOutputPath = result.fullOutputPath;
+  let writeFailed = false;
   if (fullOutputPath === undefined) {
+    const artifactContent =
+      options.sanitize !== undefined ? options.sanitize(result.content) : result.content;
     try {
-      fullOutputPath = writeToolArtifact(options.dataDir, options.sessionId, options.callId, result.content);
-    } catch {
+      fullOutputPath = writeToolArtifact(
+        options.dataDir,
+        options.sessionId,
+        options.callId,
+        artifactContent,
+      );
+    } catch (error) {
+      options.onDiagnostic?.(ARTIFACT_WRITE_FAILED_NOTICE, error);
       fullOutputPath = undefined;
+      writeFailed = true;
     }
   }
   return {
     ...result,
-    content: truncated.content,
+    content: writeFailed
+      ? `${truncated.content}\n（提示：${ARTIFACT_WRITE_FAILED_NOTICE}）`
+      : truncated.content,
     truncated: true,
     ...(fullOutputPath !== undefined ? { fullOutputPath } : {}),
   };

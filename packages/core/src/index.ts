@@ -17,6 +17,7 @@ export * from './storage/index.js';
 export * from './tools/index.js';
 export * from './util/fs.js';
 export * from './util/id.js';
+export * from './util/utf8.js';
 export * from './workspace/index.js';
 
 export const CORE_PACKAGE_NAME = '@cra2/core' as const;

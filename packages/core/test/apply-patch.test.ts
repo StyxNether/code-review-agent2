@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -390,6 +390,61 @@ describe('apply_patch', () => {
       expect(result.ok).toBe(false);
       expect(result.content).toContain('已被修改');
       expect(readFileSync(filePath, 'utf8')).toBe('old\n');
+    } finally {
+      storage.close();
+    }
+  });
+
+  it('rejects stale and oversized Delete File targets without side effects', () => {
+    const { root, dataDir, workspace } = makeWorkspace('patch-delete-guards');
+    const storage = createStorage({ dataDir });
+    try {
+      const stalePath = writeText(root, 'stale.txt', 'old\n');
+      const otherPath = writeText(root, 'other.txt', 'other\n');
+      const tracker = new ReadTracker();
+      tracker.record('s1', stalePath, { mtimeMs: 0, size: 4, hash: '0'.repeat(64) });
+      const stale = applyPatch(
+        workspace,
+        {
+          patch: [
+            '*** Begin Patch',
+            '*** Update File: other.txt',
+            '@@',
+            '-other',
+            '+OTHER',
+            '*** Delete File: stale.txt',
+            '*** End Patch',
+          ].join('\n'),
+        },
+        {
+          dataDir,
+          patchJournals: storage.patchJournals,
+          snapshots: storage.snapshots,
+          sessionId: 's1',
+          tracker,
+        },
+      );
+      expect(stale.ok).toBe(false);
+      expect(stale.content).toContain('已被修改');
+      expect(existsSync(stalePath)).toBe(true);
+      expect(readFileSync(otherPath, 'utf8')).toBe('other\n');
+      expect(storage.patchJournals.list()).toHaveLength(0);
+      expect(storage.snapshots.listBySession('s1')).toHaveLength(0);
+
+      const bigPath = path.join(root, 'big.bin');
+      writeFileSync(bigPath, Buffer.alloc(10 * 1024 * 1024 + 1, 1));
+      const big = applyPatch(
+        workspace,
+        { patch: '*** Begin Patch\n*** Delete File: big.bin\n*** End Patch' },
+        { dataDir, patchJournals: storage.patchJournals, snapshots: storage.snapshots, sessionId: 's1' },
+      );
+      expect(big.ok).toBe(false);
+      expect(big.content).toContain('过大');
+      expect(existsSync(bigPath)).toBe(true);
+      expect(storage.patchJournals.list()).toHaveLength(0);
+      expect(storage.snapshots.listBySession('s1')).toHaveLength(0);
+      const snapshotsDir = path.join(dataDir, 'artifacts', 'snapshots');
+      expect(existsSync(snapshotsDir) ? readdirSync(snapshotsDir) : []).toEqual([]);
     } finally {
       storage.close();
     }

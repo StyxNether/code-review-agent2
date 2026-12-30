@@ -1,18 +1,46 @@
-import { existsSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   createCommandRunner,
   detectShell,
   resolveCommandTimeoutMs,
   sanitizeEnv,
+  type ShellInfo,
 } from '../src/command/index.js';
 import { makeWorkspace } from './helpers.js';
 
-function shellQuote(shellKind: string, command: string): string {
-  if (shellKind === 'cmd') {
-    return command;
+/** Shell-specific long-running command so timeout/cancel tests work on any fallback shell. */
+function sleepCommand(shellKind: ShellInfo['kind'], ms = 30_000): string {
+  const seconds = Math.max(1, Math.ceil(ms / 1000));
+  switch (shellKind) {
+    case 'cmd':
+      // ping's 1s interval approximates a sleep without assuming node/PATH quoting.
+      return `ping -n ${String(seconds + 1)} 127.0.0.1 > nul`;
+    case 'pwsh':
+    case 'powershell':
+      return `Start-Sleep -Seconds ${String(seconds)}`;
+    default:
+      return `sleep ${String(seconds)}`;
   }
-  return command;
+}
+
+/** Default-style process-tree termination used by the killTree spy. */
+function killProcessTree(pid: number, platform: NodeJS.Platform): void {
+  if (platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Process may already have exited.
+    }
+  }
 }
 
 describe('timeout resolution', () => {
@@ -240,7 +268,7 @@ describe('command runner', () => {
   it('executes a command and reports exit code, duration and output', async () => {
     const { workspace, dataDir } = makeWorkspace('cmd-run');
     const runner = createCommandRunner({ workspace, dataDir, env: process.env });
-    const ok = await runner.run({ command: shellQuote(runner.shell.kind, 'echo hello-runner'), purpose: 'say hi' });
+    const ok = await runner.run({ command: 'echo hello-runner', purpose: 'say hi' });
     expect(ok.ok).toBe(true);
     expect(ok.content).toContain('hello-runner');
     expect(ok.metadata?.exitCode).toBe(0);
@@ -251,6 +279,79 @@ describe('command runner', () => {
     expect(failed.ok).toBe(false);
     expect(failed.content).toContain('退出码 3');
     expect(failed.metadata?.exitCode).toBe(3);
+  });
+
+  it('runs detectable Windows shells through injected ShellInfo', async (ctx) => {
+    if (process.platform !== 'win32') {
+      ctx.skip('Windows shell smoke tests only run on win32');
+      return;
+    }
+    const shells: Array<{ shell: ShellInfo; echo: string; exit: string }> = [];
+    const cmdPath = process.env.ComSpec ?? 'C:\\Windows\\System32\\cmd.exe';
+    if (existsSync(cmdPath)) {
+      shells.push({
+        shell: detectShell({ platform: 'win32', env: {}, exists: (p) => p === cmdPath }),
+        echo: 'echo shell-ok',
+        exit: 'exit /b 3',
+      });
+    }
+    const powershellPath = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    if (existsSync(powershellPath)) {
+      shells.push({
+        shell: detectShell({
+          platform: 'win32',
+          env: {},
+          exists: (p) => p === powershellPath,
+        }),
+        echo: "Write-Output 'shell-ok'",
+        exit: 'exit 3',
+      });
+    }
+    const pwshPath = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
+    if (existsSync(pwshPath)) {
+      shells.push({
+        shell: detectShell({ platform: 'win32', env: {}, exists: (p) => p === pwshPath }),
+        echo: "Write-Output 'shell-ok'",
+        exit: 'exit 3',
+      });
+    }
+    if (shells.length === 0) {
+      ctx.skip('no Windows shell executable found in standard paths');
+      return;
+    }
+    for (const entry of shells) {
+      const { workspace, dataDir } = makeWorkspace(`cmd-shell-${entry.shell.kind}`);
+      const runner = createCommandRunner({
+        workspace,
+        dataDir,
+        env: process.env,
+        shell: entry.shell,
+      });
+      const ok = await runner.run({ command: entry.echo, purpose: `echo via ${entry.shell.kind}` });
+      expect(ok.ok, entry.shell.kind).toBe(true);
+      expect(ok.content, entry.shell.kind).toContain('shell-ok');
+      expect(ok.metadata?.shell, entry.shell.kind).toBe(entry.shell.kind);
+      const nodeEcho = await runner.run({
+        command: 'node -e "console.log(\'node-shell-ok\')"',
+        purpose: `node echo via ${entry.shell.kind}`,
+      });
+      expect(nodeEcho.ok, entry.shell.kind).toBe(true);
+      expect(nodeEcho.content, entry.shell.kind).toContain('node-shell-ok');
+      const failed = await runner.run({
+        command: entry.exit,
+        purpose: `exit via ${entry.shell.kind}`,
+      });
+      expect(failed.ok, entry.shell.kind).toBe(false);
+      expect(failed.content, entry.shell.kind).toContain('退出码 3');
+      expect(failed.metadata?.exitCode, entry.shell.kind).toBe(3);
+      // The shell-specific sleep command must time out under each shell.
+      const timed = await runner.run({
+        command: sleepCommand(entry.shell.kind),
+        purpose: `timeout via ${entry.shell.kind}`,
+        timeout_ms: 200,
+      });
+      expect(timed.metadata?.timedOut, entry.shell.kind).toBe(true);
+    }
   });
 
   it('sanitizes the child environment', async () => {
@@ -287,7 +388,7 @@ describe('command runner', () => {
     const runner = createCommandRunner({ workspace, dataDir, env: process.env });
     const started = Date.now();
     const result = await runner.run({
-      command: shellQuote(runner.shell.kind, 'sleep 30'),
+      command: sleepCommand(runner.shell.kind),
       purpose: 'timeout test',
       timeout_ms: 300,
     });
@@ -298,10 +399,46 @@ describe('command runner', () => {
     expect(elapsed).toBeLessThan(5000);
   });
 
-  it('kills child processes in the process tree on timeout', async () => {
+  it('calls injected killTree with child pid and platform on timeout and abort', async () => {
+    const { workspace, dataDir } = makeWorkspace('cmd-kill-tree-spy');
+    const calls: Array<{ pid: number; platform: NodeJS.Platform }> = [];
+    const runner = createCommandRunner({
+      workspace,
+      dataDir,
+      env: process.env,
+      killTree: (pid, platform) => {
+        calls.push({ pid, platform });
+        killProcessTree(pid, platform);
+      },
+    });
+    const timed = await runner.run({
+      command: sleepCommand(runner.shell.kind),
+      purpose: 'timeout killTree spy',
+      timeout_ms: 200,
+    });
+    expect(timed.metadata?.timedOut).toBe(true);
+    expect(calls.length).toBeGreaterThanOrEqual(1);
+    expect(calls[0]?.pid).toBeGreaterThan(0);
+    expect(calls[0]?.platform).toBe(process.platform);
+
+    calls.length = 0;
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    const cancelled = await runner.run(
+      { command: sleepCommand(runner.shell.kind), purpose: 'abort killTree spy' },
+      { signal: controller.signal },
+    );
+    expect(cancelled.metadata?.cancelled).toBe(true);
+    expect(calls.length).toBeGreaterThanOrEqual(1);
+    expect(calls[0]?.pid).toBeGreaterThan(0);
+    expect(calls[0]?.platform).toBe(process.platform);
+  });
+
+  it('kills child processes in the process tree on timeout', async (ctx) => {
     const { workspace, dataDir } = makeWorkspace('cmd-tree');
     const runner = createCommandRunner({ workspace, dataDir, env: process.env });
     if (runner.shell.kind !== 'bash' && runner.shell.kind !== 'sh') {
+      ctx.skip(`进程树用例依赖 POSIX sh；当前 shell=${runner.shell.kind}`);
       return;
     }
     const started = Date.now();
@@ -322,12 +459,39 @@ describe('command runner', () => {
     setTimeout(() => controller.abort(), 100);
     const started = Date.now();
     const result = await runner.run(
-      { command: shellQuote(runner.shell.kind, 'sleep 30'), purpose: 'cancel test' },
+      { command: sleepCommand(runner.shell.kind), purpose: 'cancel test' },
       { signal: controller.signal },
     );
     expect(result.ok).toBe(false);
     expect(result.content).toContain('取消');
+    expect(result.metadata?.cancelled).toBe(true);
     expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('keeps UTF-8 boundaries when truncating multibyte command output and deltas', async () => {
+    const { workspace, dataDir } = makeWorkspace('cmd-utf8-output');
+    const runner = createCommandRunner({ workspace, dataDir, env: process.env });
+    const command =
+      'node -e "process.stdout.write(\'\\u6d88\\u606f\\ud83d\\ude42\'.repeat(20000))"';
+    const deltas: string[] = [];
+    const result = await runner.run(
+      { command, purpose: 'multibyte output' },
+      {
+        sessionId: 'sess-utf8',
+        callId: 'call-utf8-cmd',
+        onOutput: (_stream, delta) => deltas.push(delta),
+      },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.truncated).toBe(true);
+    expect(result.content).not.toContain('\uFFFD');
+    expect(result.content).toContain('中间省略');
+    expect(result.fullOutputPath).toBeTruthy();
+    const full = readFileSync(result.fullOutputPath as string, 'utf8');
+    expect(full).toContain('消息🙂');
+    expect(full).not.toContain('\uFFFD');
+    expect(deltas.join('')).not.toContain('\uFFFD');
+    expect(deltas.join('')).toContain('消息🙂');
   });
 
   it('spills oversized output to an artifact and truncates the model view', async () => {
@@ -335,7 +499,7 @@ describe('command runner', () => {
     const runner = createCommandRunner({ workspace, dataDir, env: process.env });
     const command = 'node -e "process.stdout.write(\'x\'.repeat(100000))"';
     const result = await runner.run(
-      { command: shellQuote(runner.shell.kind, command), purpose: 'large output' },
+      { command, purpose: 'large output' },
       { sessionId: 'sess-out', callId: 'call-1' },
     );
     expect(result.ok).toBe(true);
@@ -346,5 +510,36 @@ describe('command runner', () => {
     expect(result.content).toContain('中间省略');
     expect(result.content).toContain('完整输出已落盘');
     expect(Buffer.byteLength(result.content, 'utf8')).toBeLessThan(32 * 1024);
+
+    const traversal = await runner.run(
+      { command: 'node -e "process.stdout.write(\'y\'.repeat(70000))"', purpose: 'traversal artifact' },
+      { sessionId: '..', callId: 'call-dd' },
+    );
+    expect(traversal.fullOutputPath).toBeTruthy();
+    const artifactsRoot = path.resolve(dataDir, 'artifacts');
+    const resolvedPath = path.resolve(traversal.fullOutputPath as string);
+    expect(resolvedPath.startsWith(`${artifactsRoot}${path.sep}`)).toBe(true);
+    expect(existsSync(path.join(dataDir, 'call-dd.txt'))).toBe(false);
+
+    const blockedWs = makeWorkspace('cmd-output-blocked');
+    mkdirSync(blockedWs.dataDir, { recursive: true });
+    writeFileSync(path.join(blockedWs.dataDir, 'artifacts'), 'blocked', 'utf8');
+    const diagnostics: Array<{ message: string; error: unknown }> = [];
+    const blockedRunner = createCommandRunner({
+      workspace: blockedWs.workspace,
+      dataDir: blockedWs.dataDir,
+      env: process.env,
+      onDiagnostic: (message, error) => diagnostics.push({ message, error }),
+    });
+    const blocked = await blockedRunner.run(
+      { command, purpose: 'artifact spill failure' },
+      { sessionId: 'sess-out', callId: 'call-blocked' },
+    );
+    expect(blocked.ok).toBe(true);
+    expect(blocked.truncated).toBe(true);
+    expect(blocked.fullOutputPath).toBeUndefined();
+    expect(blocked.content).toContain('完整输出保存失败，仅返回截断内容');
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.message).toBe('完整输出保存失败，仅返回截断内容');
   });
 });

@@ -1,3 +1,5 @@
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
@@ -146,6 +148,130 @@ describe('unified ToolExecutor', () => {
       expect(outcome.persistedContent).toContain('***');
       expect(JSON.stringify(events)).not.toContain('super-secret-value');
       expect(storage.approvals.list({ sessionId: 's1' })[0]?.status).toBe('approved');
+    } finally {
+      storage.close();
+    }
+  });
+
+  it('masks obvious secrets in persisted output and artifacts for non-credential tools', async () => {
+    const ws = makeWorkspace('executor-noncred-mask');
+    const storage = createStorage({ dataDir: ws.dataDir });
+    try {
+      const permission = createPermissionEngine({
+        store: storage.approvals,
+        workspace: ws.workspace,
+      });
+      const executor = createToolExecutor();
+      const makeCommandTool = (content: string): ToolDef<{ command: string; purpose: string }> => ({
+        name: 'run_command',
+        description: 'fake command',
+        parameters: z.object({ command: z.string(), purpose: z.string() }).strict(),
+        kind: 'execute',
+        async handler() {
+          return { ok: true, content };
+        },
+      });
+      const events: Array<{ type: string; data: unknown }> = [];
+      const outcome = await executor.execute({
+        tool: makeCommandTool('命令：echo hello\nsk-abc12345\napi_key=supersecret\n'),
+        rawArgs: { command: 'echo hello', purpose: '回声测试' },
+        sessionId: 's1',
+        toolCallId: 'cmd-plain',
+        workspace: ws.workspace,
+        dataDir: ws.dataDir,
+        permission,
+        mode: 'auto',
+        emitDurable: async (event) => {
+          events.push(event);
+        },
+      });
+      expect(outcome.credential).toBe(false);
+      expect(outcome.result.content).toContain('sk-abc12345');
+      expect(outcome.persistedContent).not.toContain('sk-abc12345');
+      expect(outcome.persistedContent).toContain('sk-***');
+      expect(outcome.persistedContent).not.toContain('supersecret');
+      expect(outcome.persistedContent).toContain('api_key=***');
+      expect(JSON.stringify(events)).not.toContain('sk-abc12345');
+      expect(JSON.stringify(events)).not.toContain('supersecret');
+
+      const large = await executor.execute({
+        tool: makeCommandTool(`sk-abc12345\n${'x'.repeat(70_000)}\napi_key=supersecret\n`),
+        rawArgs: { command: 'echo hello', purpose: '大输出测试' },
+        sessionId: 's1',
+        toolCallId: 'cmd-large-plain',
+        workspace: ws.workspace,
+        dataDir: ws.dataDir,
+        permission,
+        mode: 'auto',
+        emitDurable: async () => undefined,
+      });
+      expect(large.credential).toBe(false);
+      expect(large.result.truncated).toBe(true);
+      expect(large.result.fullOutputPath).toBeTruthy();
+      const artifact = readFileSync(large.result.fullOutputPath as string, 'utf8');
+      expect(artifact).not.toContain('sk-abc12345');
+      expect(artifact).not.toContain('supersecret');
+      expect(artifact).toContain('sk-***');
+      expect(large.persistedContent).not.toContain('sk-abc12345');
+      expect(large.persistedContent).not.toContain('supersecret');
+    } finally {
+      storage.close();
+    }
+  });
+
+  it('masks credential-touching oversized artifacts and surfaces artifact spill failures', async () => {
+    const ws = makeWorkspace('executor-cred-sink');
+    const storage = createStorage({ dataDir: ws.dataDir });
+    try {
+      const permission = createPermissionEngine({
+        store: storage.approvals,
+        workspace: ws.workspace,
+      });
+      const diagnostics: Array<{ message: string; error: unknown }> = [];
+      const executor = createToolExecutor({
+        onDiagnostic: (message, error) => diagnostics.push({ message, error }),
+      });
+      const commandTool: ToolDef<{ command: string; purpose: string }> = {
+        name: 'run_command',
+        description: 'fake command',
+        parameters: z.object({ command: z.string(), purpose: z.string() }).strict(),
+        kind: 'execute',
+        async handler() {
+          return { ok: true, content: `API_KEY=credential-secret\n${'x'.repeat(70_000)}` };
+        },
+      };
+      const run = (callId: string) =>
+        executor.execute({
+          tool: commandTool,
+          rawArgs: { command: 'cat .env', purpose: '读取配置' },
+          sessionId: 's1',
+          toolCallId: callId,
+          workspace: ws.workspace,
+          dataDir: ws.dataDir,
+          permission,
+          mode: 'full',
+          approvals: async () => ({ allow: true, scope: 'once' }),
+          emitDurable: async () => undefined,
+        });
+      const success = await run('cred-artifact-ok');
+      expect(success.credential).toBe(true);
+      expect(success.result.fullOutputPath).toBeTruthy();
+      const artifact = readFileSync(success.result.fullOutputPath as string, 'utf8');
+      expect(artifact).not.toContain('credential-secret');
+      expect(artifact).toContain('API_KEY=***');
+      expect(success.persistedContent).not.toContain('credential-secret');
+      expect(diagnostics).toHaveLength(0);
+
+      // Replace the artifacts directory with a regular file so the spill fails.
+      rmSync(path.join(ws.dataDir, 'artifacts'), { recursive: true, force: true });
+      writeFileSync(path.join(ws.dataDir, 'artifacts'), 'blocked', 'utf8');
+      const failed = await run('cred-artifact-fail');
+      expect(failed.result.truncated).toBe(true);
+      expect(failed.result.fullOutputPath).toBeUndefined();
+      expect(failed.result.content).toContain('完整输出保存失败，仅返回截断内容');
+      expect(failed.persistedContent).not.toContain('credential-secret');
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]?.message).toBe('完整输出保存失败，仅返回截断内容');
     } finally {
       storage.close();
     }

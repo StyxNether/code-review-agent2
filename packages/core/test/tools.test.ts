@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -211,6 +211,21 @@ describe('tool output truncation and artifacts', () => {
     expect(result.fullOutputPath).toContain(path.join('artifacts', 'sess_1'));
   });
 
+  it('truncates mixed multibyte content without splitting UTF-8 characters', () => {
+    const { dataDir } = makeWorkspace('tools-utf8-truncate');
+    const content = `${'ASCII-消息🙂-'.repeat(2000)}`;
+    const truncated = truncateToolContent(content, 1024);
+    expect(truncated.truncated).toBe(true);
+    expect(truncated.content).not.toContain('\uFFFD');
+    expect(Buffer.byteLength(truncated.content, 'utf8')).toBeLessThan(1300);
+    const result = finalizeToolResult(
+      { ok: true, content },
+      { dataDir, sessionId: 'sess-utf8', callId: 'call-utf8', maxBytes: 1024 },
+    );
+    expect(result.fullOutputPath).toBeTruthy();
+    expect(readFileSync(result.fullOutputPath as string, 'utf8')).toBe(content);
+  });
+
   it('leaves small results untouched', () => {
     const { dataDir } = makeWorkspace('tools-small');
     const result = finalizeToolResult(
@@ -218,6 +233,48 @@ describe('tool output truncation and artifacts', () => {
       { dataDir, sessionId: 's1', callId: 'c1' },
     );
     expect(result).toEqual({ ok: true, content: 'small' });
+  });
+
+  it('applies sanitize to spilled artifacts and reports spill failures instead of swallowing them', () => {
+    const { dataDir } = makeWorkspace('tools-artifact-sanitize');
+    const content = `sk-secretvalue ${'a'.repeat(70_000)}`;
+    const result = finalizeToolResult(
+      { ok: true, content },
+      {
+        dataDir,
+        sessionId: 's1',
+        callId: 'c-sanitize',
+        sanitize: (text) => text.replace(/sk-[A-Za-z0-9]+/g, 'sk-***'),
+      },
+    );
+    expect(result.fullOutputPath).toBeTruthy();
+    const artifact = readFileSync(result.fullOutputPath as string, 'utf8');
+    expect(artifact).not.toContain('sk-secretvalue');
+    expect(artifact).toContain('sk-***');
+
+    const blocked = makeWorkspace('tools-artifact-failure');
+    // A regular file at `<dataDir>/artifacts` makes directory creation fail on
+    // every platform, exercising the non-silent spill failure path.
+    const blocker = path.join(blocked.dataDir, 'artifacts');
+    mkdirSync(blocked.dataDir, { recursive: true });
+    writeFileSync(blocker, 'not a directory', 'utf8');
+    const diagnostics: Array<{ message: string; error: unknown }> = [];
+    const failed = finalizeToolResult(
+      { ok: true, content: `${'z'.repeat(70_000)}` },
+      {
+        dataDir: blocked.dataDir,
+        sessionId: 's-blocked',
+        callId: 'c-blocked',
+        onDiagnostic: (message, error) => diagnostics.push({ message, error }),
+      },
+    );
+    expect(failed.truncated).toBe(true);
+    expect(failed.fullOutputPath).toBeUndefined();
+    expect(failed.content).toContain('输出已截断');
+    expect(failed.content).toContain('完整输出保存失败，仅返回截断内容');
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.message).toBe('完整输出保存失败，仅返回截断内容');
+    expect(diagnostics[0]?.error).toBeInstanceOf(Error);
   });
 });
 
