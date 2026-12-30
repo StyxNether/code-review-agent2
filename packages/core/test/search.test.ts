@@ -1,5 +1,7 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { globFiles, grepFiles, listDir } from '../src/search/index.js';
+import { createWorkspace } from '../src/workspace/index.js';
 import { makeWorkspace, writeText } from './helpers.js';
 
 function seedSearchWorkspace(prefix: string) {
@@ -177,10 +179,101 @@ describe('grep', () => {
     expect(explicit.content).toContain('凭证类路径');
   });
 
+  it('clips oversized grep blocks on UTF-8 boundaries without replacement chars', () => {
+    const { workspace } = makeWorkspace('grep-utf8-block');
+    const longLine = `const 消息 = "你好世界🙂"; ${'消息🙂'.repeat(8000)}`;
+    writeText(workspace.root, 'src/long.ts', `${longLine}\n`);
+    const result = grepFiles(workspace, { pattern: 'const', path: 'src/long.ts' });
+    expect(result.ok).toBe(true);
+    expect(result.truncated).toBe(true);
+    expect(result.content).toContain('输出超过');
+    expect(result.content).not.toContain('\uFFFD');
+  });
+
+  it('honors root and nested .gitignore in workspaces without a .git directory', () => {
+    const { root, workspace } = makeWorkspace('grep-no-git');
+    writeText(root, '.gitignore', 'ignored.txt\nignored-dir/\nsrc/ignored.ts\n');
+    writeText(root, 'keep.txt', 'alpha keep\n');
+    writeText(root, 'ignored.txt', 'alpha ignored root\n');
+    writeText(root, 'ignored-dir/file.txt', 'alpha ignored dir\n');
+    writeText(root, 'src/keep.ts', 'alpha keep ts\n');
+    writeText(root, 'src/ignored.ts', 'alpha ignored ts\n');
+    writeText(root, 'pkg/.gitignore', '*.log\n');
+    writeText(root, 'pkg/keep.txt', 'alpha pkg keep\n');
+    writeText(root, 'pkg/debug.log', 'alpha pkg log\n');
+    const result = grepFiles(workspace, { pattern: 'alpha' });
+    expect(result.ok).toBe(true);
+    expect(result.content).toContain('keep.txt');
+    expect(result.content).toContain('src/keep.ts');
+    expect(result.content).toContain('pkg/keep.txt');
+    expect(result.content).not.toContain('ignored.txt');
+    expect(result.content).not.toContain('ignored-dir');
+    expect(result.content).not.toContain('src/ignored.ts');
+    expect(result.content).not.toContain('debug.log');
+  });
+
   it('rejects traversal patterns in glob', () => {
     const { workspace } = seedSearchWorkspace('glob-traversal');
     expect(globFiles(workspace, { pattern: '../**/*' }).ok).toBe(false);
     expect(globFiles(workspace, { pattern: '**/../**' }).ok).toBe(false);
+  });
+
+  it('filters data directories and credential paths from grep, glob and list_dir', () => {
+    const { root } = makeWorkspace('search-denied-root');
+    const nestedData = path.join(root, '.cra2');
+    writeText(root, '.cra2/models.json', '{"api_key":"sk-AUDITSECRET123456"}\n');
+    const workspace = createWorkspace({ root, dataDir: nestedData, appHome: nestedData });
+    writeText(root, 'src/a.ts', 'const ok = 1;\n');
+    writeText(root, '.env', 'SECRET=PRIVATE\n');
+    writeText(root, '.ssh/id_rsa', 'PRIVATE KEY DATA\n');
+    writeText(root, 'cert.pem', 'PEMDATA\n');
+
+    const listed = listDir(workspace, { depth: 3 });
+    expect(listed.ok).toBe(true);
+    expect(listed.content).toContain('src/');
+    expect(listed.content).not.toContain('.cra2');
+    expect(listed.content).not.toContain('models.json');
+    expect(listed.content).not.toContain('.env');
+    expect(listed.content).not.toContain('.ssh');
+    expect(listed.content).not.toContain('id_rsa');
+    expect(listed.content).not.toContain('cert.pem');
+    const explicitSsh = listDir(workspace, { path: '.ssh' });
+    expect(explicitSsh.ok).toBe(false);
+    expect(explicitSsh.content).toContain('凭证类路径');
+
+    const globbed = globFiles(workspace, { pattern: '**/*' });
+    expect(globbed.ok).toBe(true);
+    expect(globbed.content).toContain('src/a.ts');
+    expect(globbed.content).not.toContain('.cra2');
+    expect(globbed.content).not.toContain('models.json');
+    expect(globbed.content).not.toContain('.env');
+    expect(globbed.content).not.toContain('.ssh');
+    expect(globbed.content).not.toContain('id_rsa');
+    expect(globbed.content).not.toContain('cert.pem');
+    const explicitGlob = globFiles(workspace, { pattern: '**/*', path: '.ssh' });
+    expect(explicitGlob.ok).toBe(false);
+    expect(explicitGlob.content).toContain('凭证类路径');
+
+    const grepSecret = grepFiles(workspace, { pattern: 'sk-AUDITSECRET' });
+    expect(grepSecret.ok).toBe(true);
+    expect(grepSecret.content).toBe('未找到匹配：sk-AUDITSECRET');
+    expect(grepSecret.content).not.toContain('models.json');
+    expect(grepSecret.content).not.toContain('api_key');
+    const grepPem = grepFiles(workspace, { pattern: 'PEMDATA|PRIVATE KEY DATA|SECRET=PRIVATE' });
+    expect(grepPem.ok).toBe(true);
+    expect(grepPem.content).toContain('未找到匹配');
+
+    // Custom credentialPatterns apply to all three search tools.
+    writeText(root, 'src/custom.secret', 'CUSTOMTOKEN=value\n');
+    const customWorkspace = createWorkspace({
+      root,
+      dataDir: nestedData,
+      appHome: nestedData,
+      credentialPatterns: ['*.secret'],
+    });
+    expect(grepFiles(customWorkspace, { pattern: 'CUSTOMTOKEN' }).content).not.toContain('custom.secret');
+    expect(globFiles(customWorkspace, { pattern: '**/*' }).content).not.toContain('custom.secret');
+    expect(listDir(customWorkspace, { depth: 3 }).content).not.toContain('custom.secret');
   });
 
   it('honors nested .gitignore files in list_dir and glob', () => {
