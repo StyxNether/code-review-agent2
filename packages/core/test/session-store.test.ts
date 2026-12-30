@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { Approval } from '@cra2/protocol';
-import { createStorage } from '../src/storage/index.js';
-import { makeTempDir } from './helpers.js';
+import {
+  createContextManager,
+  createPermissionEngine,
+  createSessionAgent,
+  createStorage,
+} from '../src/index.js';
+import { findDanglingToolCalls } from '../src/agent/tool-backfill.js';
+import { makeTempDir, makeWorkspace, ScriptedChatModel } from './helpers.js';
 
 function makeClock(start = '2026-12-29T10:00:00.000Z'): { clock: () => Date; advance: (ms: number) => void; now: () => string } {
   let current = Date.parse(start);
@@ -302,6 +308,173 @@ describe('session store v2', () => {
       expect(third.sessionRecovery.interruptedRuns).toEqual([]);
       expect(third.sessions.listEvents(sessionId).filter((e) => e.type === 'run.failed')).toHaveLength(1);
       third.close();
+    } finally {
+      second.close();
+    }
+  });
+
+  it('backfills dangling tool calls and resets stalled session status on startup recovery', async () => {
+    const ws = makeWorkspace('session-recover-tools');
+    const clock = makeClock('2026-12-29T10:00:00.000Z');
+    const first = createStorage({ dataDir: ws.dataDir, clock: clock.clock, recoverOnOpen: false });
+    let sessionId = '';
+    let runId = '';
+    let turnId = '';
+    try {
+      const session = await first.sessions.createSession({
+        modelRef: 'P/m',
+        permissionMode: 'auto',
+        title: '恢复',
+      });
+      sessionId = session.id;
+      await first.sessions.updateSession(sessionId, { status: 'running' });
+      const user = await first.sessions.appendMessage({ sessionId, kind: 'user', content: 'do work' });
+      const run = await first.sessions.createRun({
+        sessionId,
+        kind: 'chat',
+        model: 'P/m',
+        permissionMode: 'auto',
+      });
+      runId = run.id;
+      const turn = await first.sessions.createTurn({
+        sessionId,
+        runId,
+        userMessageId: user.id,
+        status: 'running',
+      });
+      turnId = turn.id;
+      await first.sessions.appendMessage({
+        sessionId,
+        role: 'assistant',
+        kind: 'assistant',
+        content: '',
+        toolCalls: [
+          { id: 'call_partial', name: 'read_file', args: { path: 'a.txt' } },
+          { id: 'call_missing', name: 'grep', args: { pattern: 'x' } },
+        ],
+        turnId,
+        epoch: 0,
+      });
+      await first.sessions.appendMessage({
+        sessionId,
+        role: 'tool',
+        kind: 'tool',
+        content: 'ok',
+        toolCallId: 'call_partial',
+        turnId,
+        epoch: 0,
+      });
+      first.approvals.create(
+        makeApproval({
+          id: 'appr-crash',
+          sessionId,
+          runId,
+          toolCallId: 'call_missing',
+          timeoutMs: 3_600_000,
+        }),
+      );
+      // An undone turn keeps its dangling call untouched (not part of live history).
+      const oldUser = await first.sessions.appendMessage({ sessionId, kind: 'user', content: 'old' });
+      const oldTurn = await first.sessions.createTurn({
+        sessionId,
+        userMessageId: oldUser.id,
+        status: 'undone',
+      });
+      await first.sessions.appendMessage({
+        sessionId,
+        role: 'assistant',
+        kind: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'call_undone', name: 'read_file', args: {} }],
+        turnId: oldTurn.id,
+        epoch: 0,
+      });
+    } finally {
+      first.close();
+    }
+    const later = makeClock('2026-12-29T10:10:00.000Z');
+    const second = createStorage({ dataDir: ws.dataDir, clock: later.clock, recoverOnOpen: true });
+    try {
+      expect(second.sessions.getRun(runId)?.status).toBe('interrupted');
+      expect(second.sessions.getTurn(turnId)?.status).toBe('failed');
+      expect(second.sessions.getSession(sessionId)?.status).toBe('idle');
+      expect(second.approvals.get('appr-crash')?.status).toBe('cancelled');
+      const messages = second.sessions.listMessages(sessionId);
+      const synthetic = messages.filter(
+        (message) => message.role === 'tool' && message.toolCallId === 'call_missing',
+      );
+      expect(synthetic).toHaveLength(1);
+      expect(synthetic[0]?.content).toContain('进程重启，运行已中断');
+      expect(synthetic[0]?.content).toContain('grep');
+      expect(synthetic[0]?.turnId).toBe(turnId);
+      expect(messages.some((message) => message.toolCallId === 'call_partial' && message.role === 'tool')).toBe(true);
+      expect(messages.some((message) => message.toolCallId === 'call_undone')).toBe(false);
+      const events = second.sessions.listEvents(sessionId);
+      expect(
+        events.some(
+          (event) =>
+            event.type === 'tool.started' &&
+            (event.data as { toolCallId?: string }).toolCallId === 'call_missing',
+        ),
+      ).toBe(true);
+      expect(
+        events.some(
+          (event) =>
+            event.type === 'tool.completed' &&
+            (event.data as { toolCallId?: string }).toolCallId === 'call_missing',
+        ),
+      ).toBe(true);
+      expect(
+        events.some(
+          (event) =>
+            event.type === 'message.completed' &&
+            (event.data as { messageId?: string }).messageId === synthetic[0]?.id,
+        ),
+      ).toBe(true);
+      expect(events.some((event) => event.type === 'approval.resolved')).toBe(true);
+
+      const context = createContextManager({
+        database: second.database,
+        sessions: second.sessions,
+        maxContextTokens: 100_000,
+      });
+      expect(findDanglingToolCalls(context.loadLogicalHistory(sessionId))).toEqual([]);
+
+      const model = new ScriptedChatModel([
+        { content: 'continued', usage: { inputTokens: 10, outputTokens: 2 } },
+      ]);
+      const agent = createSessionAgent({
+        sessionId,
+        storage: second,
+        context,
+        permission: createPermissionEngine({ store: second.approvals, workspace: ws.workspace }),
+        workspace: ws.workspace,
+        dataDir: ws.dataDir,
+        llm: model,
+      });
+      const result = await agent.sendMessage({ text: 'continue' });
+      expect(result.finishReason).toBe('stop');
+      expect(result.text).toBe('continued');
+      const sentMessages = model.calls[0]?.messages ?? [];
+      expect(
+        sentMessages.some(
+          (message) => message.role === 'tool' && message.toolCallId === 'call_missing',
+        ),
+      ).toBe(true);
+      const messageCount = second.sessions.listMessages(sessionId).length;
+      const eventCount = second.sessions.listEvents(sessionId).length;
+      second.close();
+
+      // Re-running recovery is idempotent and does not duplicate backfilled rows/events.
+      const third = createStorage({ dataDir: ws.dataDir, clock: later.clock, recoverOnOpen: true });
+      try {
+        expect(third.sessionRecovery.interruptedRuns).toEqual([]);
+        expect(third.sessions.listMessages(sessionId)).toHaveLength(messageCount);
+        expect(third.sessions.listEvents(sessionId)).toHaveLength(eventCount);
+        expect(third.sessions.getSession(sessionId)?.status).toBe('idle');
+      } finally {
+        third.close();
+      }
     } finally {
       second.close();
     }

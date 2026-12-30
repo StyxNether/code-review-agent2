@@ -9,6 +9,7 @@ import type { SessionAgentContext } from './session-agent-context.js';
 import {
   appendRunStatus,
   backfillMissingToolMessages,
+  backfillSessionDanglingToolMessages,
   buildTaskHooks,
   cancelPendingRunApprovals,
   createRunState,
@@ -43,16 +44,35 @@ export function createSendMessage(
       throw new AgentError('会话已有活动运行，不能并发发送消息', 'run_active');
     }
     const session = ctx.requireSession();
+    const runKind: RunKind = input.runKind ?? options.runKind ?? 'chat';
+    const explicitPrompt = input.systemPrompt ?? options.systemPrompt;
+    const hasExplicitPrefix =
+      input.tools !== undefined ||
+      options.tools !== undefined ||
+      input.systemPrompt !== undefined ||
+      options.systemPrompt !== undefined;
+    // Review sessions persist a restricted tool set and review prompt; switching
+    // them to default chat tools would violate the fixed static-prefix invariant
+    // and fail every turn silently. Reject the misuse before creating a run.
+    if (
+      !hasExplicitPrefix &&
+      runKind !== 'review' &&
+      (storage.reviews.list({ sessionId }).length > 0 ||
+        storage.sessions.listRuns(sessionId).some((run) => run.kind === 'review'))
+    ) {
+      throw new AgentError(
+        '该会话是代码审查会话（只读），不能在聊天中继续发送消息；请从审查页创建普通修复会话。',
+        'review_session_read_only',
+      );
+    }
     const llm = ctx.resolveLlm(session, input.model);
     const permissionMode = input.permissionMode ?? session.permissionMode;
     const toolList = ctx.sortedTools(input.tools ?? options.tools ?? createBuiltinTools());
-    const explicitPrompt = input.systemPrompt ?? options.systemPrompt;
     const systemPrompt = explicitPrompt ?? session.systemPrompt ?? DEFAULT_CHAT_SYSTEM_PROMPT;
     const maxRounds = Math.min(
       MAX_ROUNDS_LIMIT,
       Math.max(1, Math.floor(input.maxRounds ?? options.maxRounds ?? DEFAULT_MAX_ROUNDS)),
     );
-    const runKind: RunKind = input.runKind ?? options.runKind ?? 'chat';
 
     const runController = new AbortController();
     const activeRun: ActiveRun = { runId: '', turnId: '', controller: runController };
@@ -138,6 +158,7 @@ export function createSendMessage(
           });
 
     try {
+      await backfillSessionDanglingToolMessages(ctx, '上次运行未完成');
       await ctx.ensureSessionStartInjections(toolList);
       const userMessage = await sessions.appendMessage({
         sessionId,

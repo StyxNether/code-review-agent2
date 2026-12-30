@@ -1072,6 +1072,74 @@ describe('session agent runtime', () => {
     }
   });
 
+  it('masks secret patterns in persisted non-credential tool messages and events', async () => {
+    const ws = makeWorkspace('runtime-noncred-mask');
+    const storage = createStorage({ dataDir: ws.dataDir });
+    try {
+      const context = createContextManager({
+        database: storage.database,
+        sessions: storage.sessions,
+        maxContextTokens: 100_000,
+      });
+      const model = new ScriptedChatModel([
+        {
+          content: '',
+          toolCalls: [
+            {
+              id: 'call_secret',
+              name: 'run_command',
+              arguments: { command: 'echo hello', purpose: 'test' },
+            },
+          ],
+          usage: { inputTokens: 10, outputTokens: 2 },
+        },
+        { content: 'done', usage: { inputTokens: 12, outputTokens: 3 } },
+      ]);
+      const session = await storage.sessions.createSession({
+        modelRef: model.modelRef,
+        permissionMode: 'auto',
+      });
+      const fakeCommand: ToolDef<{ command: string; purpose: string }> = {
+        name: 'run_command',
+        description: 'fake command',
+        parameters: z.object({ command: z.string(), purpose: z.string() }).strict(),
+        kind: 'execute',
+        async handler() {
+          return { ok: true, content: 'sk-abc12345\napi_key=supersecret\n' };
+        },
+      };
+      const agent = createSessionAgent({
+        sessionId: session.id,
+        storage,
+        context,
+        permission: createPermissionEngine({ store: storage.approvals, workspace: ws.workspace }),
+        workspace: ws.workspace,
+        dataDir: ws.dataDir,
+        llm: model,
+        tools: [fakeCommand],
+      });
+      const result = await agent.sendMessage({ text: 'run' });
+      expect(result.finishReason).toBe('stop');
+      const toolMessage = storage.sessions
+        .listMessages(session.id)
+        .find((message) => message.role === 'tool');
+      expect(toolMessage?.content).not.toContain('sk-abc12345');
+      expect(toolMessage?.content).not.toContain('supersecret');
+      expect(toolMessage?.content).toContain('sk-***');
+      const completed = storage.sessions
+        .listEvents(session.id)
+        .find(
+          (event) =>
+            event.type === 'message.completed' &&
+            (event.data as { role?: string }).role === 'tool',
+        );
+      expect(JSON.stringify(completed?.data)).not.toContain('sk-abc12345');
+      expect(JSON.stringify(completed?.data)).not.toContain('supersecret');
+    } finally {
+      storage.close();
+    }
+  });
+
   it('backfills missing tool replies when cancelled mid-tool so history stays valid', async () => {
     const ws = makeWorkspace('runtime-dangling-tool');
     const storage = createStorage({ dataDir: ws.dataDir });

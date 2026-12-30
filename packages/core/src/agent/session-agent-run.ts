@@ -153,6 +153,97 @@ export async function backfillMissingToolMessages(state: RunState, reason: strin
   }
 }
 
+/**
+ * Repairs dangling assistant tool_calls across the whole live history before a
+ * new run starts, covering anomalies not healed by startup recovery. Undone
+ * turns and messages outside the current context epoch are already excluded by
+ * `loadLogicalHistory`.
+ */
+export async function backfillSessionDanglingToolMessages(
+  ctx: SessionAgentContext,
+  reason: string,
+): Promise<void> {
+  const dangling = findDanglingToolCalls(ctx.context.loadLogicalHistory(ctx.sessionId));
+  if (dangling.length === 0) {
+    return;
+  }
+  const turns = ctx.sessions.listTurns(ctx.sessionId);
+  const runIdByTurnId = new Map<string, string>();
+  for (const turn of turns) {
+    if (turn.runId !== undefined) {
+      runIdByTurnId.set(turn.id, turn.runId);
+    }
+  }
+  const events = ctx.sessions.listEvents(ctx.sessionId);
+  const maskedReason = maskSecrets(reason);
+  const epoch = ctx.requireSession().contextEpoch;
+  for (const call of dangling) {
+    const content = danglingToolErrorContent(maskedReason, call.toolName);
+    const runId = call.turnId !== undefined ? runIdByTurnId.get(call.turnId) : undefined;
+    const hasStarted = events.some(
+      (event) =>
+        event.type === 'tool.started' &&
+        isRecord(event.data) &&
+        event.data.toolCallId === call.toolCallId,
+    );
+    const hasCompleted = events.some(
+      (event) =>
+        event.type === 'tool.completed' &&
+        isRecord(event.data) &&
+        event.data.toolCallId === call.toolCallId,
+    );
+    if (!hasStarted) {
+      await ctx.appendDurable(
+        {
+          type: 'tool.started',
+          data: {
+            toolCallId: call.toolCallId,
+            tool: call.toolName,
+            argsSummary: '（运行中断，未执行）',
+          },
+        },
+        runId,
+      );
+    }
+    if (!hasCompleted) {
+      await ctx.appendDurable(
+        {
+          type: 'tool.completed',
+          data: {
+            toolCallId: call.toolCallId,
+            ok: false,
+            durationMs: 0,
+            preview: maskSecrets(content).slice(0, 600),
+            error: maskSecrets(content).slice(0, 600),
+          },
+        },
+        runId,
+      );
+    }
+    const synthetic = await ctx.sessions.appendMessage({
+      sessionId: ctx.sessionId,
+      role: 'tool',
+      kind: 'tool',
+      content,
+      toolCallId: call.toolCallId,
+      ...(call.turnId !== undefined ? { turnId: call.turnId } : {}),
+      epoch,
+    });
+    await ctx.appendDurable(
+      {
+        type: 'message.completed',
+        data: {
+          messageId: synthetic.id,
+          role: 'tool',
+          ...(call.turnId !== undefined ? { turnId: call.turnId } : {}),
+          content,
+        },
+      },
+      runId,
+    );
+  }
+}
+
 /** Cancels pending approvals for a run and records `approval.resolved` for each. */
 export async function cancelPendingRunApprovals(
   ctx: SessionAgentContext,
