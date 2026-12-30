@@ -24,7 +24,9 @@ export default tseslint.config(
         projectService: {
           allowDefaultProject: [
             'playwright.config.ts',
+            'vitest.setup.ts',
             'packages/core/vitest.config.ts',
+            'packages/protocol/vitest.config.ts',
             'packages/server/vitest.config.ts',
             'packages/cli/vitest.config.ts',
           ],

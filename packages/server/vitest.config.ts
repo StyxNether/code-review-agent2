@@ -9,6 +9,7 @@ export default defineConfig({
     },
   },
   test: {
+    setupFiles: [fileURLToPath(new URL('../../vitest.setup.ts', import.meta.url))],
     testTimeout: 20_000,
     hookTimeout: 20_000,
   },

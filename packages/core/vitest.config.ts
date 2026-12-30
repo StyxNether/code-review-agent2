@@ -17,6 +17,7 @@ export default defineConfig({
     },
   },
   test: {
+    setupFiles: [fileURLToPath(new URL('../../vitest.setup.ts', import.meta.url))],
     // Sweep dead-process staging roots once before all tests and remove this
     // run's root after all test files finish (per-file afterAll only removes
     // its own dirs).
