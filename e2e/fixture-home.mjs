@@ -1,11 +1,24 @@
-import { lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 export const E2E_HOME_PREFIX = 'cra2-e2e-home-';
+export const E2E_WORKSPACE_PREFIX = 'cra2-e2e-ws-';
+const E2E_ROOT_PREFIXES = [E2E_HOME_PREFIX, E2E_WORKSPACE_PREFIX];
+const LEGACY_STALE_MS = 60 * 60 * 1000;
 
 function writeStderr(text) {
   process.stderr.write(text);
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function samePath(left, right, platform) {
+  const normalizedLeft = path.resolve(left);
+  const normalizedRight = path.resolve(right);
+  return normalizeForPlatform(normalizedLeft, platform) === normalizeForPlatform(normalizedRight, platform);
 }
 
 function normalizeForPlatform(value, platform) {
@@ -31,15 +44,15 @@ function relativeWithin(parent, target, platform) {
 }
 
 /**
- * Pure validation for fixture home roots: absolute path, direct child of
- * tmpDir, basename prefixed with cra2-e2e-home-. Windows comparisons are
- * case-insensitive. Relative paths, empty values, null bytes and traversal
- * are rejected.
+ * Pure validation for e2e temp roots: absolute path, direct child of tmpDir,
+ * basename prefixed with one of `prefixes` (default: fixture home and
+ * workspace roots). Windows comparisons are case-insensitive. Relative paths,
+ * empty values, null bytes and traversal are rejected.
  * @param {unknown} candidate
- * @param {{ tmpDir?: string, platform?: NodeJS.Platform }} [options]
+ * @param {{ tmpDir?: string, platform?: NodeJS.Platform, prefixes?: readonly string[] }} [options]
  * @returns {boolean}
  */
-export function isSafeE2EHomeRoot(candidate, options = {}) {
+export function isSafeE2ERoot(candidate, options = {}) {
   if (typeof candidate !== 'string') {
     return false;
   }
@@ -49,13 +62,24 @@ export function isSafeE2EHomeRoot(candidate, options = {}) {
   }
   const platform = options.platform ?? process.platform;
   const tmpDir = options.tmpDir ?? tmpdir();
+  const prefixes = options.prefixes ?? E2E_ROOT_PREFIXES;
   const relative = relativeWithin(tmpDir, trimmed, platform);
   if (relative === undefined || relative.includes(path.sep)) {
     return false;
   }
-  return normalizeForPlatform(path.basename(path.resolve(trimmed)), platform).startsWith(
-    E2E_HOME_PREFIX,
-  );
+  const basename = normalizeForPlatform(path.basename(path.resolve(trimmed)), platform);
+  return prefixes.some((prefix) => basename.startsWith(normalizeForPlatform(prefix, platform)));
+}
+
+/**
+ * Home-only variant of {@link isSafeE2ERoot} (basename prefixed with
+ * cra2-e2e-home-).
+ * @param {unknown} candidate
+ * @param {{ tmpDir?: string, platform?: NodeJS.Platform }} [options]
+ * @returns {boolean}
+ */
+export function isSafeE2EHomeRoot(candidate, options = {}) {
+  return isSafeE2ERoot(candidate, { ...options, prefixes: [E2E_HOME_PREFIX] });
 }
 
 function inspectExistingRoot(root, log) {
@@ -87,7 +111,7 @@ function inspectExistingRoot(root, log) {
  */
 export function removeFixtureRoot(root, options = {}) {
   const log = options.log ?? writeStderr;
-  if (!isSafeE2EHomeRoot(root, options)) {
+  if (!isSafeE2ERoot(root, options)) {
     log(`[e2e cleanup] 拒绝清理非 fixture 临时目录：${String(root)}\n`);
     return false;
   }
@@ -112,6 +136,91 @@ export function removeFixtureRoot(root, options = {}) {
       `[e2e cleanup] 未能清理 ${root}：${error instanceof Error ? error.message : String(error)}\n`,
     );
     return false;
+  }
+}
+
+/**
+ * True when a process with `pid` exists. Used to avoid sweeping temp roots
+ * owned by live concurrent/previous runs.
+ * @param {number} pid
+ * @returns {boolean}
+ */
+export function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== 'ESRCH';
+  }
+}
+
+/**
+ * Sweeps orphaned e2e temp roots (fixture homes and workspace dirs) directly
+ * under tmpDir. Roots named with an embedded PID are removed only when that
+ * process is dead; legacy random-suffix roots only once older than staleMs;
+ * the configured path is skipped. Shared by the fixture server startup sweep
+ * and Playwright globalTeardown.
+ * @param {{
+ *   tmpDir?: string,
+ *   platform?: NodeJS.Platform,
+ *   log?: (text: string) => void,
+ *   prefixes?: readonly string[],
+ *   configured?: string | undefined,
+ *   isProcessAlive?: (pid: number) => boolean,
+ *   now?: number,
+ *   staleMs?: number,
+ * }} [options]
+ * @returns {void}
+ */
+export function sweepFixtureRoots(options = {}) {
+  const tmpDir = path.resolve(options.tmpDir ?? tmpdir());
+  const platform = options.platform ?? process.platform;
+  const log = options.log ?? writeStderr;
+  const prefixes = options.prefixes ?? E2E_ROOT_PREFIXES;
+  const alive = options.isProcessAlive ?? isProcessAlive;
+  const now = options.now ?? Date.now();
+  const staleMs = options.staleMs ?? LEGACY_STALE_MS;
+  const configured =
+    typeof options.configured === 'string' && options.configured.trim() !== ''
+      ? path.resolve(options.configured.trim())
+      : undefined;
+  const pidPatterns = prefixes.map(
+    (prefix) => [prefix, new RegExp(`^${escapeRegExp(prefix)}(\\d+)-`)],
+  );
+  let entries;
+  try {
+    entries = readdirSync(tmpDir);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const matched = pidPatterns.find(([prefix]) => entry.startsWith(prefix));
+    if (matched === undefined) {
+      continue;
+    }
+    const target = path.join(tmpDir, entry);
+    if (configured !== undefined && samePath(target, configured, platform)) {
+      continue;
+    }
+    const match = matched[1].exec(entry);
+    if (match?.[1] !== undefined) {
+      if (alive(Number(match[1]))) {
+        continue;
+      }
+    } else {
+      // Legacy random-suffix dir: only sweep when old enough to be orphaned.
+      try {
+        if (now - statSync(target).mtimeMs < staleMs) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
+    }
+    removeFixtureRoot(target, { tmpDir, platform, log, prefixes });
   }
 }
 

@@ -1,11 +1,8 @@
 // Playwright fixture server: real Hono server + real core runtime with an
 // in-process scripted ChatModelPort (no network/API key needed).
-import { readdirSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../packages/server/dist/index.js';
-import { removeFixtureRoot, runFixtureServer } from './fixture-home.mjs';
+import { runFixtureServer, sweepFixtureRoots } from './fixture-home.mjs';
 
 const USAGE = { inputTokens: 120, outputTokens: 30, cachedTokens: 60 };
 const REVIEW_RESULT = {
@@ -146,7 +143,7 @@ function createFakeModel() {
         text: [
           '**文件链接测试**',
           '',
-          '查看 `longfile.py:60-62`、`buggy.py:2`、`bigfile.py:2050-2052`、`missing-file.py:3` 与 `.env:1`；普通文本 `not-a-path`、`console.log`、`Math.max` 不应成为链接。',
+          '查看 `longfile.py:60-62`、`buggy.py:2`、`buggy.py`、`bigfile.py:2050-2052`、`bigfile.py:1900-2100`、`longfile.py:999`、`missing-file.py:3` 与 `.env:1`；普通文本 `not-a-path`、`console.log`、`Math.max` 不应成为链接。',
         ].join('\n'),
       };
     }
@@ -224,45 +221,7 @@ function createFakeModel() {
   };
 }
 
-function isProcessAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return false;
-  }
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code !== 'ESRCH';
-  }
-}
-
-function sweepLegacyHomes() {
-  const base = tmpdir();
-  for (const entry of readdirSync(base)) {
-    if (!entry.startsWith('cra2-e2e-home-')) {
-      continue;
-    }
-    const target = path.join(base, entry);
-    const match = /^cra2-e2e-home-(\d+)-/.exec(entry);
-    if (match?.[1] !== undefined) {
-      if (isProcessAlive(Number(match[1]))) {
-        continue;
-      }
-    } else {
-      // Legacy random-suffix dir: only sweep when old enough to be orphaned.
-      try {
-        if (Date.now() - statSync(target).mtimeMs < 60 * 60 * 1000) {
-          continue;
-        }
-      } catch {
-        continue;
-      }
-    }
-    removeFixtureRoot(target);
-  }
-}
-
-sweepLegacyHomes();
+sweepFixtureRoots();
 const webDistDir = fileURLToPath(new URL('../packages/web/dist', import.meta.url));
 const port = Number(process.env.CRA2_E2E_PORT ?? '43127');
 const token = process.env.CRA2_E2E_TOKEN ?? 'e2e-token-123';

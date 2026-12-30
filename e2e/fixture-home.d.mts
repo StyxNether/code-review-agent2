@@ -1,10 +1,23 @@
 export const E2E_HOME_PREFIX: string;
+export const E2E_WORKSPACE_PREFIX: string;
 
 export interface FixtureRootOptions {
   tmpDir?: string;
   pid?: number;
   platform?: NodeJS.Platform;
   log?: (text: string) => void;
+  prefixes?: readonly string[];
+}
+
+export interface SweepFixtureRootsOptions {
+  tmpDir?: string;
+  platform?: NodeJS.Platform;
+  log?: (text: string) => void;
+  prefixes?: readonly string[];
+  configured?: string | undefined;
+  isProcessAlive?: (pid: number) => boolean;
+  now?: number;
+  staleMs?: number;
 }
 
 export interface FixtureRootPaths {
@@ -13,10 +26,19 @@ export interface FixtureRootPaths {
   source: 'env' | 'created';
 }
 
+export function isSafeE2ERoot(
+  candidate: unknown,
+  options?: Pick<FixtureRootOptions, 'tmpDir' | 'platform' | 'prefixes'>,
+): boolean;
+
 export function isSafeE2EHomeRoot(
   candidate: unknown,
   options?: Pick<FixtureRootOptions, 'tmpDir' | 'platform'>,
 ): boolean;
+
+export function isProcessAlive(pid: number): boolean;
+
+export function sweepFixtureRoots(options?: SweepFixtureRootsOptions): void;
 
 export function removeFixtureRoot(root: string, options?: FixtureRootOptions): boolean;
 

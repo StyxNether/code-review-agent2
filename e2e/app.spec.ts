@@ -1,16 +1,151 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { expect, test, type Page, type Route } from '@playwright/test';
+import {
+  expect,
+  test,
+  type Page,
+  type Response as PlaywrightResponse,
+  type Route,
+} from '@playwright/test';
+import { E2E_WORKSPACE_PREFIX } from './fixture-home.mjs';
 
 const TOKEN = 'e2e-token-123';
+const ONBOARDING_API_KEY = 'sk-e2e-test-key-123456';
 
 const createdWorkspaces: string[] = [];
 
-function makeWorkspaceTemp(prefix: string): string {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+function makeWorkspaceTemp(label: string): string {
+  // Embed the worker PID so globalTeardown/fixture startup sweeps orphaned
+  // workspace dirs from crashed runs using the same rule as fixture homes.
+  const dir = mkdtempSync(
+    path.join(tmpdir(), `${E2E_WORKSPACE_PREFIX}${String(process.pid)}-${label}-`),
+  );
   createdWorkspaces.push(dir);
   return dir;
+}
+
+async function waitForAppShell(page: Page): Promise<void> {
+  await expect(
+    page
+      .getByTestId('onboarding')
+      .or(page.getByTestId('empty-chat-page'))
+      .or(page.getByTestId('chat-view')),
+  ).toBeVisible();
+}
+
+/** Completes onboarding via the API when the shared fixture home is unconfigured. */
+async function ensureConfigured(page: Page): Promise<void> {
+  if (!(await page.getByTestId('onboarding').isVisible())) {
+    return;
+  }
+  await page.evaluate(async (apiKey) => {
+    const bootRes = await fetch('/api/bootstrap');
+    if (!bootRes.ok) {
+      throw new Error(`bootstrap failed: ${String(bootRes.status)}`);
+    }
+    const boot = (await bootRes.json()) as {
+      presets: Array<{
+        id: string;
+        name: string;
+        base_url: string;
+        models: Array<{
+          name: string;
+          thinking?: { selected: string; levels: string[] };
+          temperature?: number;
+          context_window?: number;
+          max_output_tokens?: number;
+          supports_tools?: boolean;
+          supports_vision?: boolean;
+        }>;
+      }>;
+    };
+    const preset = boot.presets.find((item) => item.id === 'deepseek') ?? boot.presets[0];
+    if (preset === undefined || preset.models[0] === undefined) {
+      throw new Error('no provider preset available for onboarding');
+    }
+    const models = preset.models.map((model) => ({
+      name: model.name,
+      ...(model.thinking !== undefined ? { thinking: model.thinking } : {}),
+      ...(model.temperature !== undefined ? { temperature: model.temperature } : {}),
+      ...(model.context_window !== undefined ? { context_window: model.context_window } : {}),
+      ...(model.max_output_tokens !== undefined ? { max_output_tokens: model.max_output_tokens } : {}),
+      ...(model.supports_tools !== undefined ? { supports_tools: model.supports_tools } : {}),
+      ...(model.supports_vision !== undefined ? { supports_vision: model.supports_vision } : {}),
+    }));
+    const response = await fetch('/api/onboarding', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: {
+          preset_id: preset.id,
+          name: preset.name,
+          base_url: preset.base_url,
+          models,
+          api_key: apiKey,
+        },
+        default: `${preset.name}/${preset.models[0].name}`,
+        api_key_storage: 'plain',
+        permission_mode: 'ask',
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`onboarding failed: ${String(response.status)} ${await response.text()}`);
+    }
+  }, ONBOARDING_API_KEY);
+  await page.reload();
+  await expect(page.getByTestId('onboarding')).toHaveCount(0);
+  await expect(page.getByTestId('empty-chat-page').or(page.getByTestId('chat-view'))).toBeVisible();
+}
+
+async function openConfiguredApp(page: Page): Promise<void> {
+  await page.goto(`/?token=${TOKEN}`);
+  await waitForAppShell(page);
+  await ensureConfigured(page);
+}
+
+/** Clicks new-session and waits for the new session detail to load (not a stale chat view). */
+async function clickNewSession(page: Page): Promise<string> {
+  const detailPaths: string[] = [];
+  const listener = (response: PlaywrightResponse): void => {
+    if (response.request().method() !== 'GET') {
+      return;
+    }
+    const pathname = new URL(response.url()).pathname;
+    if (/^\/api\/sessions\/[^/]+$/.test(pathname)) {
+      detailPaths.push(pathname);
+    }
+  };
+  page.on('response', listener);
+  try {
+    const createdResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/sessions',
+    );
+    await page.getByTestId('new-session').click();
+    const created = (await (await createdResponse).json()) as { session: { id: string } };
+    const expectedDetailPath = `/api/sessions/${created.session.id}`;
+    await expect.poll(() => detailPaths.includes(expectedDetailPath)).toBe(true);
+    await expect(page.getByTestId('chat-view')).toBeVisible();
+    return created.session.id;
+  } finally {
+    page.off('response', listener);
+  }
+}
+
+async function createWorkspaceViaApi(page: Page, workspacePath: string): Promise<string> {
+  return page.evaluate(async (workspaceDir) => {
+    const response = await fetch('/api/workspaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: workspaceDir }),
+    });
+    if (!response.ok) {
+      throw new Error(`create workspace failed: ${String(response.status)}`);
+    }
+    const created = (await response.json()) as { workspace: { id: string } };
+    return created.workspace.id;
+  }, workspacePath);
 }
 
 test.afterAll(() => {
@@ -28,7 +163,7 @@ test.afterAll(() => {
 test('critical path: onboarding → chat stream/tool/approval → diff → model switch → review → memory → settings', async ({
   page,
 }) => {
-  const workspace = makeWorkspaceTemp('cra2-e2e-ws-');
+  const workspace = makeWorkspaceTemp('ws');
   mkdirSync(path.join(workspace, 'src'), { recursive: true });
   writeFileSync(path.join(workspace, 'buggy.py'), 'def divide(a, b):\n    return a / b\n');
   writeFileSync(path.join(workspace, 'src', 'nested.py'), 'def nested():\n    return 1\n');
@@ -87,35 +222,38 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   });
 
   await page.goto(`/?token=${TOKEN}`);
+  await waitForAppShell(page);
 
-  // --- Onboarding wizard ---
-  await expect(page.getByTestId('onboarding')).toBeVisible();
-  await expect(page.getByTestId('onboarding-preset')).toHaveValue('deepseek');
-  await expect(page.getByTestId('onboarding-preset-preview')).toContainText('deepseek-flash');
-  await expect(page.getByTestId('onboarding-preset-preview')).toContainText('1.05M tokens');
-  await page.getByTestId('onboarding-next').click();
+  // --- Onboarding wizard (only on a fresh fixture home) ---
+  if (await page.getByTestId('onboarding').isVisible()) {
+    await expect(page.getByTestId('onboarding-preset')).toHaveValue('deepseek');
+    await expect(page.getByTestId('onboarding-preset-preview')).toContainText('deepseek-flash');
+    await expect(page.getByTestId('onboarding-preset-preview')).toContainText('1.05M tokens');
+    await page.getByTestId('onboarding-next').click();
 
-  await page.getByTestId('onboarding-key').fill('sk-e2e-test-key-123456');
-  await page.getByLabel(/明文保存在 models\.json/).check();
-  await page.getByTestId('onboarding-next').click();
+    await page.getByTestId('onboarding-key').fill(ONBOARDING_API_KEY);
+    await page.getByLabel(/明文保存在 models\.json/).check();
+    await page.getByTestId('onboarding-next').click();
 
-  await expect(page.getByTestId('onboarding-model')).toHaveValue('deepseek-flash');
-  await expect(page.getByTestId('onboarding-model-meta')).toContainText('1.05M tokens');
-  await expect(page.getByTestId('onboarding-model-meta')).toContainText('工具调用');
-  await page.getByTestId('onboarding-next').click();
+    await expect(page.getByTestId('onboarding-model')).toHaveValue('deepseek-flash');
+    await expect(page.getByTestId('onboarding-model-meta')).toContainText('1.05M tokens');
+    await expect(page.getByTestId('onboarding-model-meta')).toContainText('工具调用');
+    await page.getByTestId('onboarding-next').click();
 
-  await page.getByTestId('onboarding-test').click();
-  await expect(page.getByTestId('probe-result')).toContainText('连通性测试通过');
-  await page.getByTestId('onboarding-finish').click();
+    await page.getByTestId('onboarding-test').click();
+    await expect(page.getByTestId('probe-result')).toContainText('连通性测试通过');
+    await page.getByTestId('onboarding-finish').click();
+  }
   await expect(page.getByTestId('onboarding')).toHaveCount(0);
-  await expect(page.getByTestId('empty-chat-page')).toBeVisible();
+  await expect(page.getByTestId('empty-chat-page').or(page.getByTestId('chat-view'))).toBeVisible();
 
   // --- Add workspace & create session ---
   await page.getByLabel('工作区目录路径').fill(workspace);
   await page.getByRole('button', { name: '添加工作区' }).click();
   await expect(page.getByLabel('当前工作区')).not.toHaveValue('');
-  await page.getByTestId('new-session').click();
-  await expect(page.getByTestId('chat-view')).toBeVisible();
+  const workspaceId = await page.getByLabel('当前工作区').inputValue();
+  expect(workspaceId).not.toBe('');
+  await clickNewSession(page);
   await expect(page.getByLabel('模型选择')).toHaveValue('DeepSeek/deepseek-flash');
   await expect(page.getByLabel('权限模式')).toHaveValue('ask');
 
@@ -205,7 +343,7 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   await expect(page.getByTestId('message-streaming')).toHaveCount(0);
   const linkMessage = page.getByTestId('message-assistant').last();
   const chatFileLinks = linkMessage.getByTestId('file-link');
-  await expect(chatFileLinks).toHaveCount(5);
+  await expect(chatFileLinks).toHaveCount(8);
   for (const plain of ['not-a-path', 'console.log', 'Math.max']) {
     await expect(linkMessage.locator('code', { hasText: plain })).toHaveCount(1);
     await expect(linkMessage.getByTestId('file-link').filter({ hasText: plain })).toHaveCount(0);
@@ -246,6 +384,42 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   await expect(bigFileContent.locator('.file-line-highlight[data-line-number="2050"]')).toContainText('line 2050');
   await expect(bigFileContent.locator('.file-line-highlight[data-line-number="2052"]')).toContainText('line 2052');
 
+  // A range clipped by the loaded page window shows a readable notice.
+  await page.getByRole('button', { name: '对话', exact: true }).click();
+  const clippedLinkMessage = page.getByTestId('message-assistant').filter({ hasText: '文件链接测试' }).last();
+  await expect(clippedLinkMessage).toBeVisible();
+  await clippedLinkMessage.getByRole('button', { name: '在文件页打开 bigfile.py 第 1900-2100 行' }).click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByLabel('文件路径')).toHaveValue('bigfile.py');
+  const clippedFileContent = page.getByTestId('file-content');
+  await expect(clippedFileContent.getByTestId('file-notice')).toContainText('超出当前加载窗口');
+  await expect(clippedFileContent.getByTestId('file-notice')).toContainText('已高亮到第 2000 行');
+  await expect(clippedFileContent.locator('.file-line-highlight')).toHaveCount(101);
+  await expect(clippedFileContent.locator('.file-line-highlight[data-line-number="1900"]')).toBeVisible();
+
+  // A line past EOF shows a notice and highlights nothing.
+  await page.getByRole('button', { name: '对话', exact: true }).click();
+  const eofLinkMessage = page.getByTestId('message-assistant').filter({ hasText: '文件链接测试' }).last();
+  await expect(eofLinkMessage).toBeVisible();
+  await eofLinkMessage.getByRole('button', { name: '在文件页打开 longfile.py 第 999 行' }).click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByLabel('文件路径')).toHaveValue('longfile.py');
+  const eofFileContent = page.getByTestId('file-content');
+  await expect(eofFileContent.getByTestId('file-notice')).toContainText('目标行 999 超出文件范围（共 80 行）');
+  await expect(eofFileContent.locator('.file-line-highlight')).toHaveCount(0);
+
+  // A path without a line number loads the file without highlight or notice.
+  await page.getByRole('button', { name: '对话', exact: true }).click();
+  const plainPathMessage = page.getByTestId('message-assistant').filter({ hasText: '文件链接测试' }).last();
+  await expect(plainPathMessage).toBeVisible();
+  await plainPathMessage.getByRole('button', { name: '在文件页打开 buggy.py', exact: true }).click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByLabel('文件路径')).toHaveValue('buggy.py');
+  const plainPathContent = page.getByTestId('file-content');
+  await expect(plainPathContent).toContainText('def divide(a, b):');
+  await expect(plainPathContent.locator('.file-line-highlight')).toHaveCount(0);
+  await expect(page.getByTestId('file-notice')).toHaveCount(0);
+
   await page.getByRole('button', { name: '对话', exact: true }).click();
   const missingLinkMessage = page.getByTestId('message-assistant').filter({ hasText: '文件链接测试' }).last();
   await expect(missingLinkMessage).toBeVisible();
@@ -264,7 +438,8 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   // --- Review page ---
   await page.getByRole('button', { name: '代码审查', exact: true }).click();
   await expect(page.getByTestId('review-page')).toBeVisible();
-  await expect(page.getByLabel('审查工作区')).not.toHaveValue('');
+  await page.getByLabel('审查工作区').selectOption(workspaceId);
+  await expect(page.getByLabel('审查工作区')).toHaveValue(workspaceId);
   await expect(page.getByTestId('review-allow-exec')).not.toBeChecked();
   await page.getByLabel('审查路径').fill('buggy.py');
   await page.getByTestId('review-run').click();
@@ -322,12 +497,6 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   await expect(nestedFileContent.locator('.file-line-highlight[data-line-number="1"]')).toContainText('def nested():');
 
   // --- Memory page ---
-  const workspaceId = await page.evaluate(async () => {
-    const response = await fetch('/api/bootstrap');
-    const boot = (await response.json()) as { workspaces: Array<{ id: string }> };
-    return boot.workspaces[0]?.id ?? '';
-  });
-  expect(workspaceId).not.toBe('');
   await page.evaluate(async (projectId) => {
     const seeds = [
       {
@@ -357,6 +526,7 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   }, workspaceId);
   await page.getByRole('button', { name: '记忆', exact: true }).click();
   await expect(page.getByTestId('memory-page')).toBeVisible();
+  await page.getByLabel('项目工作区（筛选）').selectOption(workspaceId);
   await expect(page.getByLabel('项目工作区（筛选）')).toHaveValue(workspaceId);
   await expect(page.getByTestId('memory-card')).toHaveCount(2);
   await expect(page.getByTestId('memory-page')).toContainText('E2E 项目记忆：使用 vitest 测试');
@@ -495,6 +665,8 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
   // --- Files & Help pages ---
   await page.getByRole('button', { name: '文件浏览', exact: true }).click();
   await expect(page.getByTestId('files-page')).toBeVisible();
+  await page.getByLabel('文件工作区').selectOption(workspaceId);
+  await expect(page.getByLabel('文件工作区')).toHaveValue(workspaceId);
   await page.getByRole('button', { name: '加载目录', exact: true }).click();
   await expect(page.getByTestId('file-tree')).toContainText('hello.txt');
   await page.getByRole('button', { name: 'hello.txt', exact: true }).click();
@@ -518,34 +690,21 @@ test('critical path: onboarding → chat stream/tool/approval → diff → model
 test('tool output artifacts can be previewed and downloaded without leaking server paths', async ({
   page,
 }) => {
-  const workspace = makeWorkspaceTemp('cra2-e2e-artifact-ws-');
+  const workspace = makeWorkspaceTemp('artifact-ws');
   const lines = Array.from(
     { length: 1600 },
     (_, index) => `big line ${String(index + 1).padStart(4, '0')} ${'x'.repeat(40)}`,
   );
   writeFileSync(path.join(workspace, 'big-output.txt'), `${lines.join('\n')}\n`);
 
-  await page.goto(`/?token=${TOKEN}`);
-  await expect(page.getByTestId('empty-chat-page').or(page.getByTestId('chat-view'))).toBeVisible();
-
-  const createdWorkspace = await page.evaluate(async (workspacePath) => {
-    const response = await fetch('/api/workspaces', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ path: workspacePath }),
-    });
-    if (!response.ok) {
-      throw new Error(`create workspace failed: ${String(response.status)}`);
-    }
-    return (await response.json()) as { workspace: { id: string } };
-  }, workspace);
+  await openConfiguredApp(page);
+  const workspaceId = await createWorkspaceViaApi(page, workspace);
 
   await page.reload();
   await expect(page.getByTestId('empty-chat-page').or(page.getByTestId('chat-view'))).toBeVisible();
-  await page.getByLabel('当前工作区').selectOption(createdWorkspace.workspace.id);
-  await expect(page.getByLabel('当前工作区')).toHaveValue(createdWorkspace.workspace.id);
-  await page.getByTestId('new-session').click();
-  await expect(page.getByTestId('chat-view')).toBeVisible();
+  await page.getByLabel('当前工作区').selectOption(workspaceId);
+  await expect(page.getByLabel('当前工作区')).toHaveValue(workspaceId);
+  await clickNewSession(page);
 
   await page.getByLabel('消息输入').fill('large-output-test');
   await page.getByTestId('send-button').click();
@@ -579,6 +738,30 @@ test('tool output artifacts can be previewed and downloaded without leaking serv
   await expect(previewContent).toContainText('big line 0001');
   await expect(page.getByTestId('tool-output-truncated')).toContainText('仅预览前 50000 字符');
   await expect(dialog).not.toContainText('cra2-e2e-home-');
+
+  // Tab trap: focus cycles between the download and close buttons inside the dialog.
+  const focusInsideOutputDialog = async (): Promise<boolean> =>
+    page.evaluate(() => {
+      const element = document.querySelector('[data-testid="tool-output-dialog"]');
+      return (
+        element !== null &&
+        document.activeElement !== null &&
+        element.contains(document.activeElement)
+      );
+    });
+  await expect.poll(focusInsideOutputDialog).toBe(true);
+  await page.keyboard.press('Tab');
+  await expect(page.getByTestId('tool-output-download')).toBeFocused();
+  await expect.poll(focusInsideOutputDialog).toBe(true);
+  await page.keyboard.press('Tab');
+  await expect(page.getByTestId('tool-output-close')).toBeFocused();
+  await expect.poll(focusInsideOutputDialog).toBe(true);
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByTestId('tool-output-download')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByTestId('tool-output-close')).toBeFocused();
+  await expect.poll(focusInsideOutputDialog).toBe(true);
+
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('tool-output-modal')).toHaveCount(0);
   await expect(previewButton).toBeFocused();
@@ -601,10 +784,49 @@ test('tool output artifacts can be previewed and downloaded without leaking serv
   await page.getByTestId('tool-output-close').click();
   await expect(page.getByTestId('tool-output-modal')).toHaveCount(0);
 
+  // Card-level download button downloads the same artifact.
+  const [cardDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    downloadButton.click(),
+  ]);
+  expect(cardDownload.suggestedFilename()).toMatch(/^call_read_\d+\.txt$/);
+  const cardDownloadPath = await cardDownload.path();
+  expect(cardDownloadPath).not.toBeNull();
+  expect(readFileSync(cardDownloadPath, 'utf8')).toContain('big-output.txt');
+
+  // A failed download in the modal shows a readable error and re-enables the button.
+  const artifactRoute = /\/api\/sessions\/[^/]+\/artifacts\/[^/]+$/;
+  let downloadFailureRequests = 0;
+  const downloadFailHandler = async (route: Route): Promise<void> => {
+    downloadFailureRequests += 1;
+    if (downloadFailureRequests === 2) {
+      await route.fulfill({
+        status: 413,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: { code: 'artifact_too_large', message: '完整输出超过预览/下载上限（2 MiB）' },
+        }),
+      });
+      return;
+    }
+    await route.continue();
+  };
+  await page.route(artifactRoute, downloadFailHandler);
+  await previewButton.click();
+  await expect(page.getByTestId('tool-output-content')).toBeVisible();
+  await page.getByTestId('tool-output-download').click();
+  await expect(page.getByTestId('tool-output-download-error')).toContainText(
+    '完整输出超过预览/下载上限（2 MiB）',
+  );
+  await expect(page.getByTestId('tool-output-download')).toBeEnabled();
+  await expect(page.getByTestId('tool-output-download')).toHaveText('下载');
+  await page.unroute(artifactRoute, downloadFailHandler);
+  await page.getByTestId('tool-output-close').click();
+  await expect(page.getByTestId('tool-output-modal')).toHaveCount(0);
+
   // Escape keeps working after state transitions drop focus from a control:
   // retry (loading removes the focused retry button) and download-in-progress
   // (the download button is disabled while the request is in flight).
-  const artifactRoute = /\/api\/sessions\/[^/]+\/artifacts\/[^/]+$/;
   let artifactRequests = 0;
   const errorHandler = async (route: Route): Promise<void> => {
     artifactRequests += 1;
@@ -656,38 +878,20 @@ test('tool output artifacts can be previewed and downloaded without leaking serv
 test('denying an approval reports the reason back to the model without writing files', async ({
   page,
 }) => {
-  await page.goto(`/?token=${TOKEN}`);
-  await expect(page.getByTestId('empty-chat-page').or(page.getByTestId('chat-view'))).toBeVisible();
-  const workspacePath = await page.evaluate(async () => {
-    const response = await fetch('/api/bootstrap');
-    const data = (await response.json()) as { workspaces: Array<{ path: string }> };
-    return data.workspaces[0]?.path ?? '';
-  });
-  expect(workspacePath).not.toBe('');
-  const target = path.join(workspacePath, 'hello.txt');
+  const workspace = makeWorkspaceTemp('deny-ws');
+  const target = path.join(workspace, 'hello.txt');
   if (existsSync(target)) {
     rmSync(target);
   }
+  await openConfiguredApp(page);
+  const workspaceId = await createWorkspaceViaApi(page, workspace);
+  await page.reload();
+  await expect(page.getByTestId('empty-chat-page').or(page.getByTestId('chat-view'))).toBeVisible();
+  await page.getByLabel('当前工作区').selectOption(workspaceId);
+  await expect(page.getByLabel('当前工作区')).toHaveValue(workspaceId);
 
-  const createdSessionResponse = page.waitForResponse(
-    (response) =>
-      response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/sessions',
-  );
-  const newSessionDetailResponse = page.waitForResponse((response) => {
-    if (response.request().method() !== 'GET') {
-      return false;
-    }
-    return /^\/api\/sessions\/[^/]+$/.test(new URL(response.url()).pathname);
-  });
-  await page.getByTestId('new-session').click();
-  const createdSession = (await (await createdSessionResponse).json()) as {
-    session: { id: string };
-  };
-  const detailResponse = await newSessionDetailResponse;
-  expect(new URL(detailResponse.url()).pathname).toBe(`/api/sessions/${createdSession.session.id}`);
-  await expect(page.getByTestId('chat-view')).toBeVisible();
-  // New sessions inherit the updated default permission (auto) from the first
-  // test; switch this session to ask to force a per-write approval.
+  await clickNewSession(page);
+  // Switch this session to ask to force a per-write approval.
   page.once('dialog', (dialog) => {
     void dialog.accept();
   });
@@ -1012,11 +1216,10 @@ test('right panel collapse persists, expands the main column, and works from the
 test('narrow viewport avoids horizontal overflow and keeps the chat key path usable', async ({
   page,
 }) => {
-  const workspace = makeWorkspaceTemp('cra2-e2e-narrow-ws-');
+  const workspace = makeWorkspaceTemp('narrow-ws');
   writeFileSync(path.join(workspace, 'note.txt'), 'narrow test\n');
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`/?token=${TOKEN}`);
-  await expect(page.getByTestId('empty-chat-page').or(page.getByTestId('chat-view'))).toBeVisible();
+  await openConfiguredApp(page);
 
   await page.evaluate(async (workspacePath) => {
     const workspaceResponse = await fetch('/api/workspaces', {
@@ -1153,4 +1356,398 @@ test('approval modal traps focus, closes with Escape, and returns focus to its r
   await page.getByTestId('approval-deny').click();
   await expect(modal).toHaveCount(0);
   await expect(page.getByTestId('approval-reopen')).toHaveCount(0);
+});
+
+test('files page discards stale tree/change responses and exposes accessible errors', async ({ page }) => {
+  const workspaceA = {
+    id: 'ws-a',
+    path: '/virtual/a',
+    pathReal: '/virtual/a',
+    name: 'a',
+    createdAt: MOCK_SESSION_NOW,
+  };
+  const workspaceB = {
+    id: 'ws-b',
+    path: '/virtual/b',
+    pathReal: '/virtual/b',
+    name: 'b',
+    createdAt: MOCK_SESSION_NOW,
+  };
+  const sessionA = {
+    id: 'sess-a',
+    workspaceId: 'ws-a',
+    title: '会话 A',
+    modelRef: 'Fixture/demo',
+    permissionMode: 'auto',
+    status: 'idle',
+    createdAt: MOCK_SESSION_NOW,
+    updatedAt: MOCK_SESSION_NOW,
+    archived: false,
+    contextEpoch: 0,
+  };
+  const sessionB = {
+    ...sessionA,
+    id: 'sess-b',
+    workspaceId: 'ws-b',
+    title: '会话 B',
+  };
+  const bootstrap = {
+    needsOnboarding: false,
+    config: {
+      settings: {
+        permissionMode: 'auto',
+        rounds: { default: 10, limit: 50 },
+        memory: { enabled: true },
+        compaction: { threshold: 0.8 },
+        command: { timeoutMs: 120000 },
+      },
+      models: null,
+      needs_onboarding: false,
+      data_dir: '/virtual/cra2',
+      config_errors: [],
+    },
+    presets: [],
+    workspaces: [workspaceA, workspaceB],
+    sessions: [sessionA, sessionB],
+    defaultPermissionMode: 'auto',
+    memoryEnabled: true,
+    environment: { platform: 'linux', os: 'linux', node: '24', cwd: '/virtual/a' },
+  };
+  const detailFor = (session: typeof sessionA, workspace: typeof workspaceA, changes: unknown[]) => ({
+    session,
+    workspace,
+    messages: [],
+    turns: [],
+    runs: [],
+    usage: {},
+    callUsage: [],
+    snapshots: [],
+    pendingApprovals: [],
+    reviews: [],
+    changes,
+    maxContextTokens: 100000,
+  });
+  const oldChange = {
+    snapshotId: 'snap-a',
+    kind: 'create',
+    path: 'old-change.txt',
+    addedLines: 1,
+    removedLines: 0,
+    diff: '+old',
+  };
+  const newChange = {
+    snapshotId: 'snap-b',
+    kind: 'update',
+    path: 'new-change.txt',
+    addedLines: 2,
+    removedLines: 1,
+    diff: '+new',
+  };
+
+  let delayTreeA = false;
+  let failTreeB = false;
+  let delayDetailA = false;
+  let failDetailB = false;
+  await page.route('**/api/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/bootstrap') {
+      await route.fulfill({ json: bootstrap });
+      return;
+    }
+    if (url.pathname === '/api/sessions/sess-a/events') {
+      await route.fulfill({ json: { events: [], latestSeq: 0 } });
+      return;
+    }
+    if (url.pathname === '/api/sessions/sess-a/stream') {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: ': ok\n\n',
+      });
+      return;
+    }
+    if (url.pathname === '/api/approvals') {
+      await route.fulfill({ json: { approvals: [] } });
+      return;
+    }
+    if (url.pathname === '/api/sessions/sess-a') {
+      if (delayDetailA) {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+      await route.fulfill({ json: detailFor(sessionA, workspaceA, [oldChange]) });
+      return;
+    }
+    if (url.pathname === '/api/sessions/sess-b') {
+      if (failDetailB) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'internal_error', message: '读取变更失败' } }),
+        });
+        return;
+      }
+      await route.fulfill({ json: detailFor(sessionB, workspaceB, [newChange]) });
+      return;
+    }
+    if (url.pathname === '/api/workspaces/ws-a/files/tree') {
+      if (delayTreeA) {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+      await route.fulfill({
+        json: { workspaceId: 'ws-a', path: '.', depth: 2, tree: 'old.txt\n', truncated: false },
+      });
+      return;
+    }
+    if (url.pathname === '/api/workspaces/ws-b/files/tree') {
+      if (failTreeB) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'internal_error', message: '目录树读取失败' } }),
+        });
+        return;
+      }
+      await route.fulfill({
+        json: { workspaceId: 'ws-b', path: '.', depth: 2, tree: 'new.txt\n', truncated: false },
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto(`/?token=${TOKEN}`);
+  await expect(page.getByTestId('chat-view')).toBeVisible();
+  await page.getByRole('button', { name: '文件浏览', exact: true }).click();
+  await expect(page.getByTestId('files-page')).toBeVisible();
+  await expect(page.getByLabel('文件工作区')).toHaveValue('ws-a');
+
+  // Switching workspace while a tree request is in flight discards its late response.
+  delayTreeA = true;
+  await page.getByRole('button', { name: '加载目录', exact: true }).click();
+  await expect(page.getByTestId('file-tree-loading')).toBeVisible();
+  await page.getByLabel('文件工作区').selectOption('ws-b');
+  await expect(page.getByRole('button', { name: '加载目录', exact: true })).toBeEnabled();
+  await page.waitForTimeout(800);
+  await expect(page.getByTestId('file-tree')).toHaveCount(0);
+  await expect(page.getByTestId('files-page')).not.toContainText('old.txt');
+
+  await page.getByRole('button', { name: '加载目录', exact: true }).click();
+  await expect(page.getByTestId('file-tree')).toContainText('new.txt');
+  await expect(page.getByTestId('file-tree')).not.toContainText('old.txt');
+
+  // Tree errors are announced as alerts.
+  failTreeB = true;
+  await page.getByRole('button', { name: '加载目录', exact: true }).click();
+  await expect(page.getByTestId('file-tree-error')).toHaveAttribute('role', 'alert');
+  await expect(page.getByTestId('file-tree-error')).toContainText('目录树读取失败');
+  failTreeB = false;
+
+  // Switching change session while a session-detail request is in flight discards it.
+  await expect(page.getByLabel('变更对比会话')).toHaveValue('sess-a');
+  delayDetailA = true;
+  await page.getByRole('button', { name: '加载变更', exact: true }).click();
+  await expect(page.getByTestId('change-loading')).toBeVisible();
+  await page.getByLabel('变更对比会话').selectOption('sess-b');
+  await expect(page.getByRole('button', { name: '加载变更', exact: true })).toBeEnabled();
+  await page.waitForTimeout(800);
+  await expect(page.getByTestId('files-page')).not.toContainText('old-change.txt');
+  await expect(page.getByTestId('files-page')).toContainText('该会话暂无文件变更');
+
+  await page.getByRole('button', { name: '加载变更', exact: true }).click();
+  await expect(page.getByTestId('files-page')).toContainText('new-change.txt');
+  await expect(page.getByTestId('files-page')).not.toContainText('old-change.txt');
+
+  // Change errors are announced as alerts.
+  failDetailB = true;
+  await page.getByRole('button', { name: '加载变更', exact: true }).click();
+  await expect(page.getByTestId('change-error')).toHaveAttribute('role', 'alert');
+  await expect(page.getByTestId('change-error')).toContainText('读取变更失败');
+  failDetailB = false;
+});
+
+test('overlapping preview and approval modals only let the top dialog handle Escape and Tab', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const sessionId = 'dual-modal-session';
+  const session = {
+    id: sessionId,
+    workspaceId: 'virtual-workspace',
+    title: '双模态',
+    modelRef: 'Fixture/demo',
+    permissionMode: 'ask',
+    status: 'idle',
+    createdAt: MOCK_SESSION_NOW,
+    updatedAt: MOCK_SESSION_NOW,
+    archived: false,
+    contextEpoch: 0,
+  };
+  const call = { id: 'call_dual_1', name: 'read_file', args: { path: 'big.txt' } };
+  const detail = {
+    session,
+    workspace: {
+      id: 'virtual-workspace',
+      path: '/virtual/workspace',
+      pathReal: '/virtual/workspace',
+      name: 'virtual',
+      createdAt: MOCK_SESSION_NOW,
+    },
+    messages: [
+      {
+        id: 'msg-user-1',
+        sessionId,
+        seq: 1,
+        role: 'user',
+        kind: 'user',
+        content: '读取文件',
+        internal: false,
+        epoch: 0,
+        createdAt: MOCK_SESSION_NOW,
+      },
+      {
+        id: 'msg-assistant-1',
+        sessionId,
+        seq: 2,
+        role: 'assistant',
+        kind: 'assistant',
+        content: '',
+        toolCalls: [call],
+        internal: false,
+        epoch: 0,
+        createdAt: MOCK_SESSION_NOW,
+      },
+    ],
+    turns: [],
+    runs: [],
+    usage: {},
+    callUsage: [],
+    snapshots: [],
+    pendingApprovals: [],
+    reviews: [],
+    changes: [],
+    maxContextTokens: 100000,
+  };
+  const events = [
+    {
+      seq: 1,
+      ts: MOCK_SESSION_NOW,
+      sessionId,
+      type: 'tool.completed',
+      data: {
+        toolCallId: call.id,
+        ok: true,
+        durationMs: 5,
+        truncated: true,
+        preview: 'preview',
+        fullOutputPath: '/srv/cra2/artifacts/sess/call_dual_1.txt',
+      },
+    },
+  ];
+  const approval = {
+    id: 'appr-dual-1',
+    sessionId,
+    runId: 'run-1',
+    toolCallId: call.id,
+    tool: 'write_file',
+    args: { path: 'x.txt' },
+    purpose: '双模态测试',
+    risk: { level: 'medium', reasons: ['写入需要审批'] },
+    status: 'pending',
+    createdAt: MOCK_SESSION_NOW,
+    timeoutMs: 60000,
+  };
+  const bootstrap = {
+    needsOnboarding: false,
+    config: {
+      settings: {
+        permissionMode: 'auto',
+        rounds: { default: 10, limit: 50 },
+        memory: { enabled: true },
+        compaction: { threshold: 0.8 },
+        command: { timeoutMs: 120000 },
+      },
+      models: null,
+      needs_onboarding: false,
+      data_dir: '/virtual/cra2',
+      config_errors: [],
+    },
+    presets: [],
+    workspaces: [],
+    sessions: [session],
+    defaultPermissionMode: 'auto',
+    memoryEnabled: true,
+    environment: { platform: 'linux', os: 'linux', node: '24', cwd: '/virtual/workspace' },
+  };
+  await page.route('**/api/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/bootstrap') {
+      await route.fulfill({ json: bootstrap });
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}`) {
+      await route.fulfill({ json: detail });
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}/events`) {
+      await route.fulfill({ json: { events, latestSeq: 1 } });
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}/stream`) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: ': ok\n\n',
+      });
+      return;
+    }
+    if (url.pathname === `/api/sessions/${sessionId}/artifacts/${call.id}`) {
+      await route.fulfill({
+        json: { sessionId, toolCallId: call.id, content: '完整输出内容', byteLength: 18 },
+      });
+      return;
+    }
+    if (url.pathname === '/api/approvals') {
+      await route.fulfill({ json: { approvals: [approval] } });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto(`/?token=${TOKEN}`);
+  await expect(page.getByTestId('chat-view')).toBeVisible();
+  const approvalModal = page.getByTestId('approval-modal');
+  await expect(approvalModal).toBeVisible();
+  const previewButton = page.getByTestId('tool-artifact-preview');
+  await expect(previewButton).toBeVisible();
+  await previewButton.evaluate((element) => {
+    (element as HTMLButtonElement).click();
+  });
+  const outputDialog = page.getByTestId('tool-output-dialog');
+  await expect(outputDialog).toBeVisible();
+  await expect(page.getByTestId('tool-output-content')).toContainText('完整输出内容');
+  await expect(approvalModal).toBeVisible();
+
+  const focusInsidePreview = async (): Promise<boolean> =>
+    page.evaluate(() => {
+      const dialog = document.querySelector('[data-testid="tool-output-dialog"]');
+      return (
+        dialog !== null &&
+        document.activeElement !== null &&
+        dialog.contains(document.activeElement)
+      );
+    });
+  await expect.poll(focusInsidePreview).toBe(true);
+  for (let index = 0; index < 3; index += 1) {
+    await page.keyboard.press('Tab');
+    await expect.poll(focusInsidePreview).toBe(true);
+  }
+
+  // Escape closes only the topmost preview modal; the approval stays pending.
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('tool-output-modal')).toHaveCount(0);
+  await expect(approvalModal).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(approvalModal).toHaveCount(0);
+  await expect(page.getByTestId('approval-reopen')).toBeVisible();
 });

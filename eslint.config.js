@@ -8,6 +8,7 @@ export default tseslint.config(
       '**/coverage/**',
       '**/*.js',
       '**/*.mjs',
+      '!e2e/**/*.mjs',
       '**/*.cjs',
       '**/*.d.ts',
       '**/*.d.mts',
@@ -48,6 +49,19 @@ export default tseslint.config(
       // with those documented signatures.
       '@typescript-eslint/require-await': 'off',
       '@typescript-eslint/unbound-method': 'off',
+    },
+  },
+  {
+    // E2E fixture scripts are plain ESM (.mjs) without a checkJs tsconfig;
+    // lint them with the non-type-aware recommended rules.
+    files: ['e2e/**/*.mjs'],
+    ...tseslint.configs.disableTypeChecked,
+    rules: {
+      ...tseslint.configs.disableTypeChecked.rules,
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' },
+      ],
     },
   },
 );
