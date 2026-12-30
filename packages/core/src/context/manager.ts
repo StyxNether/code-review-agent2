@@ -31,8 +31,8 @@ export interface ContextManagerOptions {
    * `max_context_tokens` override derive their budget from this resolver.
    */
   modelBudget?: (modelRef: string) => number | undefined;
-  /** Compaction trigger fraction of the budget (default 0.8). */
-  compactionThreshold?: number;
+  /** Compaction trigger fraction of the budget (default 0.8); a getter enables live settings refresh. */
+  compactionThreshold?: number | (() => number);
   /** Hard cap for generated summaries in tokens (default 4000). */
   summaryMaxTokens?: number;
   summarizer?: ContextSummarizer;
@@ -183,8 +183,15 @@ function storedStaticInfo(session: SessionRecord): StoredStaticInfo {
 export function createContextManager(options: ContextManagerOptions): ContextManager {
   const { database, sessions } = options;
   const maxContextTokens = options.maxContextTokens ?? 100_000;
-  const compactionThreshold = options.compactionThreshold ?? 0.8;
   const summaryMaxTokens = options.summaryMaxTokens ?? 4000;
+
+  function currentCompactionThreshold(): number {
+    const configured =
+      typeof options.compactionThreshold === 'function'
+        ? options.compactionThreshold()
+        : (options.compactionThreshold ?? 0.8);
+    return Number.isFinite(configured) && configured > 0 && configured <= 1 ? configured : 0.8;
+  }
 
   function budgetForModelRef(modelRef: string): number {
     const resolved = options.modelBudget?.(modelRef);
@@ -249,7 +256,9 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
 
   const manager: ContextManager = {
     maxContextTokens,
-    compactionThreshold,
+    get compactionThreshold() {
+      return currentCompactionThreshold();
+    },
     summaryMaxTokens,
 
     budgetForModelRef,
@@ -444,7 +453,7 @@ export function createContextManager(options: ContextManagerOptions): ContextMan
           history.map(toContextMessage),
         );
       }
-      return total >= compactionThreshold * budget;
+      return total >= currentCompactionThreshold() * budget;
     },
 
     async compact(sessionId, compactOptions = {}) {

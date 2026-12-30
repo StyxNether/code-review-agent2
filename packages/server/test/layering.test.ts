@@ -53,6 +53,10 @@ describe('server layering (Design §3.1/§12.1)', () => {
       expect(typeof ctx.readModel.getSessionDetail).toBe('function');
       expect(typeof ctx.workspaces.list).toBe('function');
       expect('storage' in ctx).toBe(false);
+      // settings.json compaction threshold is read live by the shared context manager.
+      expect(ctx.context.compactionThreshold).toBe(0.8);
+      ctx.config.updateSettings({ compaction: { threshold: 0.5 } });
+      expect(ctx.context.compactionThreshold).toBe(0.5);
     } finally {
       await ctx.close();
       rmSync(root, { recursive: true, force: true });

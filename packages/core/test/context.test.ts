@@ -732,6 +732,33 @@ describe('context manager: compaction and epochs', () => {
     }
   });
 
+  it('reads a live compaction threshold getter on every check', async () => {
+    const clock = makeClock();
+    let threshold = 0.8;
+    const { storage, manager } = makeManager(makeTempDir('ctx-live-threshold'), {
+      maxContextTokens: 1000,
+      compactionThreshold: () => threshold,
+      clock: clock.clock,
+    });
+    try {
+      const session = await storage.sessions.createSession({ modelRef: 'P/m' });
+      await manager.prepareCall(session.id, { systemPrompt: 'sys', tools });
+      expect(manager.compactionThreshold).toBe(0.8);
+      expect(
+        manager.needsCompaction(session.id, { usage: { inputTokens: 600, outputTokens: 0 } }),
+      ).toBe(false);
+      threshold = 0.5;
+      expect(manager.compactionThreshold).toBe(0.5);
+      expect(
+        manager.needsCompaction(session.id, { usage: { inputTokens: 600, outputTokens: 0 } }),
+      ).toBe(true);
+      threshold = Number.NaN;
+      expect(manager.compactionThreshold).toBe(0.8);
+    } finally {
+      storage.close();
+    }
+  });
+
   it('resolves effective budgets dynamically from the model resolver and session overrides', async () => {
     const clock = makeClock();
     const { storage, manager } = makeManager(makeTempDir('ctx-model-budget'), {

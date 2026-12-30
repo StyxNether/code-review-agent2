@@ -124,7 +124,7 @@ export async function createServerContext(options: ServerOptions): Promise<Serve
   const context = createRuntimeContextManager({
     storage,
     config,
-    compactionThreshold: settings.compaction.threshold,
+    compactionThreshold: () => config.readSettings().settings.compaction.threshold,
     ...(options.maxContextTokens !== undefined ? { maxContextTokensOverride: options.maxContextTokens } : {}),
     // Resolve the model per session at compaction time so session model
     // switches apply to the next archive summary.

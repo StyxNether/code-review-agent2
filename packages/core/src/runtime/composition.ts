@@ -90,8 +90,8 @@ export function createRuntimeLlmSummarizer(options: RuntimeSummarizerOptions): C
 export interface RuntimeContextManagerOptions {
   storage: Pick<Storage, 'database' | 'sessions'>;
   config: ContextBudgetConfig;
-  /** Compaction trigger fraction read from `settings.json` by the caller. */
-  compactionThreshold: number;
+  /** Compaction trigger fraction (or getter for live `settings.json` refresh). */
+  compactionThreshold: number | (() => number);
   /** Test/fixture budget override (wins over model `context_window` metadata). */
   maxContextTokensOverride?: number;
   summarizer?: ContextSummarizer;
