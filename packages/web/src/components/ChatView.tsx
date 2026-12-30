@@ -13,6 +13,7 @@ import type {
   ConfigSnapshot,
   EphemeralEvent,
   EventEnvelope,
+  PermissionMode,
   SessionDetailResponse,
 } from '@cra2/protocol';
 import { ApiClientError, api } from '../api';
@@ -30,6 +31,7 @@ import {
   applyDurableEvent,
   applyEphemeralEvent,
   createChatState,
+  isReviewSessionDetail,
   messagesFromDetail,
   toolResultContent,
   type ChatMessageView,
@@ -94,6 +96,48 @@ const CHANGE_KIND_LABELS: Record<string, string> = {
   update: '修改',
   delete: '删除',
 };
+
+/** Permission selector locked while a run is active (server rejects PATCH with 409 run_active). */
+export function PermissionModeSelect({
+  value,
+  running,
+  onRequestChange,
+}: {
+  value: PermissionMode;
+  running: boolean;
+  onRequestChange: (next: PermissionMode) => void;
+}): ReactNode {
+  return (
+    <select
+      aria-label="权限模式"
+      value={value}
+      disabled={running}
+      title={running ? '运行中不能切换权限模式，请等待当前运行结束或先取消运行' : undefined}
+      onChange={(event) => {
+        const next = event.target.value as PermissionMode;
+        if (next === value || running) {
+          event.target.value = value;
+          return;
+        }
+        const confirmed =
+          typeof window === 'undefined'
+            ? true
+            : window.confirm(`确认将权限模式从 ${value} 切换为 ${next}？`);
+        if (!confirmed) {
+          event.target.value = value;
+          return;
+        }
+        onRequestChange(next);
+      }}
+    >
+      {(['ask', 'auto', 'full'] as const).map((mode) => (
+        <option key={mode} value={mode}>
+          {PERMISSION_LABELS[mode]}
+        </option>
+      ))}
+    </select>
+  );
+}
 
 export interface ChatViewProps {
   sessionId: string;
@@ -295,6 +339,9 @@ export function ChatView({
 
   async function handleSend(event?: FormEvent): Promise<void> {
     event?.preventDefault();
+    if (detail !== null && isReviewSessionDetail(detail)) {
+      return;
+    }
     const text = input.trim();
     if (text === '' || sending || chat.running) {
       return;
@@ -393,7 +440,7 @@ export function ChatView({
   }
 
   async function changePermission(permissionMode: string): Promise<void> {
-    if (detail === null || permissionMode === detail.session.permissionMode) {
+    if (detail === null || chat.running || permissionMode === detail.session.permissionMode) {
       return;
     }
     try {
@@ -484,6 +531,7 @@ export function ChatView({
   const activeApproval = pendingApprovals[0];
   const approvalDismissed =
     activeApproval !== undefined && dismissedApprovalId === activeApproval.id;
+  const reviewReadOnly = detail !== null && isReviewSessionDetail(detail);
 
   if (loading) {
     return (
@@ -551,29 +599,11 @@ export function ChatView({
           </label>
           <label className="control">
             <span>权限</span>
-            <select
-              aria-label="权限模式"
+            <PermissionModeSelect
               value={detail.session.permissionMode}
-              onChange={(event) => {
-                const next = event.target.value;
-                const current = detail.session.permissionMode;
-                if (next === current) {
-                  return;
-                }
-                const confirmed = window.confirm(`确认将权限模式从 ${current} 切换为 ${next}？`);
-                if (!confirmed) {
-                  event.target.value = current;
-                  return;
-                }
-                void changePermission(next);
-              }}
-            >
-              {(['ask', 'auto', 'full'] as const).map((mode) => (
-                <option key={mode} value={mode}>
-                  {PERMISSION_LABELS[mode]}
-                </option>
-              ))}
-            </select>
+              running={chat.running}
+              onRequestChange={(next) => void changePermission(next)}
+            />
           </label>
           <div className="header-actions">
             {activeApproval !== undefined && approvalDismissed && (
@@ -713,31 +743,39 @@ export function ChatView({
             <div ref={messagesEndRef} />
           </div>
 
-          <form className="composer" onSubmit={(event) => void handleSend(event)}>
-            <textarea
-              className="composer-input"
-              aria-label="消息输入"
-              placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"
-              value={input}
-              rows={3}
-              onChange={(event) => setInput(event.target.value)}
-              onKeyDown={handleComposerKeyDown}
-              disabled={sending}
-            />
-            <div className="composer-actions">
+          {reviewReadOnly ? (
+            <div className="composer review-readonly" data-testid="review-session-readonly" role="status">
               <span className="muted">
-                {chat.running ? '运行中，可先取消再发送新消息' : '修改确认由权限模式决定'}
+                代码审查会话为只读记录，不能在聊天中继续发送消息；请在审查页使用「一键进入修复会话」创建普通修复会话。
               </span>
-              <button
-                type="submit"
-                className="btn primary"
-                data-testid="send-button"
-                disabled={sending || chat.running || input.trim() === ''}
-              >
-                {sending ? '发送中…' : '发送'}
-              </button>
             </div>
-          </form>
+          ) : (
+            <form className="composer" onSubmit={(event) => void handleSend(event)}>
+              <textarea
+                className="composer-input"
+                aria-label="消息输入"
+                placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"
+                value={input}
+                rows={3}
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={handleComposerKeyDown}
+                disabled={sending}
+              />
+              <div className="composer-actions">
+                <span className="muted">
+                  {chat.running ? '运行中，可先取消再发送新消息' : '修改确认由权限模式决定'}
+                </span>
+                <button
+                  type="submit"
+                  className="btn primary"
+                  data-testid="send-button"
+                  disabled={sending || chat.running || input.trim() === ''}
+                >
+                  {sending ? '发送中…' : '发送'}
+                </button>
+              </div>
+            </form>
+          )}
         </section>
 
         <aside

@@ -76,6 +76,13 @@ export interface ChatStreamState {
   refreshRevision: number;
 }
 
+/** True when the session was created by a review run (review records or review-kind runs). */
+export function isReviewSessionDetail(
+  detail: Pick<SessionDetailResponse, 'runs' | 'reviews'>,
+): boolean {
+  return detail.reviews.length > 0 || detail.runs.some((run) => run.kind === 'review');
+}
+
 export function createChatState(partial: Partial<ChatStreamState> = {}): ChatStreamState {
   return {
     messages: [],

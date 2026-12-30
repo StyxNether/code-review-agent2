@@ -4,6 +4,7 @@ import {
   applyDurableEvent,
   applyEphemeralEvent,
   createChatState,
+  isReviewSessionDetail,
   messagesFromDetail,
   toolResultContent,
 } from '../src/state';
@@ -136,6 +137,15 @@ describe('chat state reducer', () => {
     expect(state.refreshRevision).toBe(1);
     state = applyDurableEvent(state, durable(8, 'permission.mode_changed', { from: 'ask', to: 'auto', changedBy: 'user' }));
     expect(state.refreshRevision).toBe(2);
+  });
+
+  it('identifies review sessions from review runs or persisted review records', () => {
+    const detail = (runs: Array<{ kind: 'chat' | 'review' }>, reviews: unknown[]) =>
+      ({ runs, reviews }) as unknown as Pick<SessionDetailResponse, 'runs' | 'reviews'>;
+    expect(isReviewSessionDetail(detail([{ kind: 'review' }], []))).toBe(true);
+    expect(isReviewSessionDetail(detail([{ kind: 'chat' }], [{ id: 'rev_1' }]))).toBe(true);
+    expect(isReviewSessionDetail(detail([{ kind: 'chat' }], []))).toBe(false);
+    expect(isReviewSessionDetail(detail([], []))).toBe(false);
   });
 
   it('projects persisted session detail messages, hiding internal injections', () => {
