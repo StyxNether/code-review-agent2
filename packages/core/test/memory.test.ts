@@ -320,7 +320,7 @@ describe('memory write path: auto-commit, quarantine, alignment', () => {
       expect(service.getMemory(active.entry.id)?.status).toBe('active');
       expect(service.searchMemories('PostgreSQL').entries).toHaveLength(0);
 
-      const confirmed = await service.confirmMemory(candidate.entry.id, { actor: 'user' });
+      const confirmed = (await service.confirmMemory(candidate.entry.id, { actor: 'user' })).entry;
       expect(confirmed.quarantined).toBe(false);
       expect(confirmed.status).toBe('active');
       expect(confirmed.supersedes).toBe(active.entry.id);
@@ -402,7 +402,7 @@ describe('memory write path: auto-commit, quarantine, alignment', () => {
         { origin: 'tool', source: 'tool' },
       );
       expect(candidate.entry.quarantined).toBe(true);
-      const confirmed = await service.confirmMemory(candidate.entry.id);
+      const confirmed = (await service.confirmMemory(candidate.entry.id)).entry;
       // The existing active entry is kept and touched; the candidate is retired.
       expect(confirmed.id).toBe(active.entry.id);
       expect(confirmed.importance).toBe(0.9);
@@ -472,10 +472,12 @@ describe('memory write path: auto-commit, quarantine, alignment', () => {
       await expect(
         service.updateMemory(created.entry.id, { content: 'password=abc123' }),
       ).rejects.toThrow(/密钥/);
-      const edited = await service.updateMemory(created.entry.id, {
+      const editedResult = await service.updateMemory(created.entry.id, {
         content: '联系 bob@example.com',
         importance: 0.7,
       });
+      expect(editedResult.mirrorStale).toBe(false);
+      const edited = editedResult.entry;
       expect(edited.content).toBe('联系 [email]');
       expect(edited.importance).toBe(0.7);
       expect(service.searchMemories('联系').entries.map((e) => e.id)).toEqual([edited.id]);
@@ -496,7 +498,7 @@ describe('memory write path: auto-commit, quarantine, alignment', () => {
         },
         { origin: 'user', source: 'user' },
       );
-      const archived = await service.archiveMemory(second.entry.id);
+      const archived = (await service.archiveMemory(second.entry.id)).entry;
       expect(archived.status).toBe('archived');
       expect(service.selectPinned().entries).toHaveLength(0);
 
@@ -510,7 +512,7 @@ describe('memory write path: auto-commit, quarantine, alignment', () => {
         },
         { origin: 'user', source: 'user' },
       );
-      const deleted = await service.softDeleteMemory(third.entry.id);
+      const deleted = (await service.softDeleteMemory(third.entry.id)).entry;
       expect(deleted.deletedAt).toBeTruthy();
       expect(deleted.status).toBe('active');
       expect(service.getMemory(third.entry.id)?.deletedAt).toBeTruthy();
@@ -837,6 +839,58 @@ describe('memory markdown mirror', () => {
       // Soft-deleted entries disappear from regenerated mirror.
       await service.softDeleteMemory(created.entry.id);
       expect(readFileSync(indexPath, 'utf8')).not.toContain('project.package-manager');
+    } finally {
+      storage.close();
+    }
+  });
+
+  it('reports mirrorStale on update, confirm, archive and soft delete while keeping SQLite truth', async () => {
+    const base = makeTempDir('mem-mirror-mutations');
+    const appHome = path.join(base, 'home');
+    const dataDir = path.join(appHome, 'data');
+    const storage = createStorage({ dataDir });
+    try {
+      const fs = await import('node:fs');
+      const userDir = mirrorDirFor(appHome, 'user');
+      const service = createMemoryService({
+        database: storage.database,
+        store: storage.memories,
+        appHome,
+        projectId: 'proj_a',
+      });
+      const created = await service.remember(
+        {
+          kind: 'semantic',
+          scope: 'user',
+          key: 'user.k',
+          content: '初始内容',
+          evidence: ['e'],
+        },
+        { origin: 'user', source: 'user' },
+      );
+      expect(created.mirrorStale).toBe(false);
+      expect(existsSync(path.join(userDir, 'MEMORY.md'))).toBe(true);
+
+      // Replace the mirror directory with a blocking file to force regeneration failure.
+      fs.rmSync(userDir, { recursive: true, force: true });
+      writeFileSync(userDir, 'blocking file');
+      const updated = await service.updateMemory(created.entry.id, { content: '更新内容' });
+      expect(updated.mirrorStale).toBe(true);
+      expect(updated.entry.content).toBe('更新内容');
+      expect(service.getMemory(created.entry.id)?.content).toBe('更新内容');
+      expect((await service.confirmMemory(created.entry.id)).mirrorStale).toBe(true);
+      expect((await service.archiveMemory(created.entry.id)).mirrorStale).toBe(true);
+      const deleted = await service.softDeleteMemory(created.entry.id);
+      expect(deleted.mirrorStale).toBe(true);
+      expect(deleted.entry.deletedAt).toBeTruthy();
+      expect(service.getMirrorState().stale).toBe(true);
+
+      // Removing the obstruction lets rebuild clear the stale state.
+      fs.unlinkSync(userDir);
+      const rebuilt = service.rebuildMirror();
+      expect(rebuilt.stale).toBe(false);
+      expect(service.getMirrorState().stale).toBe(false);
+      expect(existsSync(path.join(userDir, 'MEMORY.md'))).toBe(true);
     } finally {
       storage.close();
     }

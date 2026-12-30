@@ -441,9 +441,11 @@ export type MemoryPatchRequest = z.infer<typeof MemoryPatchRequestSchema>;
 
 export const MemoryUpdateResponseSchema = z.strictObject({
   memory: MemoryEntrySchema,
+  mirrorStale: z.boolean(),
 });
 export const MemoryDeleteResponseSchema = z.strictObject({
   memory: MemoryEntrySchema,
+  mirrorStale: z.boolean(),
 });
 export const MemorySearchResponseSchema = z.strictObject({
   entries: z.array(MemoryEntrySchema),

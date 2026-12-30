@@ -74,6 +74,12 @@ export interface RememberResult {
   mirrorStale: boolean;
 }
 
+/** Result of a memory mutation that also reports Markdown mirror regeneration status. */
+export interface MemoryMutationResult {
+  entry: MemoryEntry;
+  mirrorStale: boolean;
+}
+
 export interface UpdateMemoryPatch {
   content?: string;
   importance?: number;
