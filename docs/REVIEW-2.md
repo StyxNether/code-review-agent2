@@ -466,7 +466,7 @@ PPT 技术要求（Agent 循环、工具系统、CLI/Web 入口、上下文与�
 |---|---|---|
 | 覆盖已有文件的 `write_file` 审批预览把 before 当空文件，隐藏将被删除的原有内容 | `packages/core/src/tools/executor.ts:245-248` | 该行为是 `docs/Design.md §7`（403 行）明确规定的 `write_file` 审批预览规格（按新文件内容生成新文件式 unified diff）与既有实现选择，已被 README:56、PROGRESS 与 `tool-executor.test.ts:194-201` 记录/锁定，非回归也非未记录缺陷。按本轮“不含已接受的取舍/新功能”及冻结设计规则（不自行更改设计、新想法先记 Backlog 经用户确认），不直接改代码。若未来确需提升覆盖写审批透明度，应先经用户确认更新 Design §7/README 并记录 Backlog，明确覆盖前读取旧文件的凭证掩码策略、编码解码与覆盖时点陈旧性处理后再实施。 |
 
-> 上述驳回条目均未修改代码；其中低影响项可按需在后续轮次作为文档/测试增强或 Backlog 处理，本轮不纳入。
+> 上述驳回条目均未修改代码；其中低影响项可按需在后续轮次作为文档/测试增强或 Backlog 处理，本轮不纳入。收尾打磨轮（2026-12-30，最后一个开发会话）已对 §7.1 的 12 条逐项处理/明确关闭，见 §13；本表的历史分诊理由保持不变。
 
 ---
 
@@ -603,3 +603,36 @@ packages/cli build: Done
   - `node packages/cli/dist/main.js config test --json`：退出码 0，`status=ok`，`model=deepseek-flash`，`modelRef=DeepSeek/deepseek-flash`，约 2.0s（1 次最小连通性请求）。
   - `node packages/cli/dist/main.js review examples/buggy.py --json --permission auto --max-rounds 4`：退出码 1（`--json` 且检出【严重】问题的预期退出码），约 4.1s；返回单个文件 4 条 findings（含 `buggy.py:11` 严重问题：空序列触发 `ZeroDivisionError` 等），summary 为“审查了 buggy.py 共 26 行，发现 3 个确定的严重/一般缺陷（空序列除零、查找失败静默回退、裸 except 吞异常）及 1 条建议性改进项”。静态审查、未启用 `--allow-exec`、无真实命令执行或文件改动。
 - **推送与最终状态**：编排器复核通过后已将本轮全部提交推送 `origin/main`；最终 HEAD 与推送结果记录在本地 `docs/PROGRESS.md`。原报告 §10 中“未重跑全量门禁 / 未执行 git push”为工作流收尾时点状态，现已由本节复核与推送结果覆盖。
+
+---
+
+## 13. 收尾打磨记录（最后一个开发会话，2026-12-30）
+
+- 范围：Homework 1（H1）`E:\code-review-agent2`；不读取/不修改/不处理 H2 工作区。本轮为最后开发会话，不新增功能、不做破坏性公开 API/DB schema 变更、不处理 §7.2 的既有规格驳回；Backlog 清空（已完成项关闭，不做项明确移除，不再新增挂账）。
+- **§7.1 十二条处理结果**：
+
+| # | 处理结果 | 落地内容与证据 |
+|---|---|---|
+| 1 | 完成（文档） | `docs/Design.md §9.4` 改为：每轮自动召回以当前用户消息文本为查询、不拼接任务关键词/最近工具上下文；`memory_search` 以调用方 `query` 查询（对齐 `session-agent-send.ts` 与 `memory/tools.ts`）。 |
+| 2 | 完成（文档/注释） | `docs/Design.md §6.2` 改为：额外凭证模式是 core 的 `WorkspaceOptions.credentialPatterns` 可选 API，v1 `SettingsSchema` 不暴露、组合根不传入；`workspace.ts` 字段注释同步。 |
+| 3 | 完成（文档） | 移除 `docs/Design.md` 对本地未入库交接文档 Backlog 的引用；仓库跟踪文件不再引用本地辅助文档（历史报告 `docs/REVIEW.md` 保留并加历史快照声明）。 |
+| 4 | 完成（文档） | `README.md` 备份包步骤补充可选演示视频说明：`git archive` 不包含未跟踪视频、不要为打包提交视频、解压后复制并重新压缩或追加、总大小保持 <200 MB、视频不得泄露密钥/个人路径。 |
+| 5 | 完成（文档） | `docs/REVIEW.md` 顶部加入“历史快照（针对 `87c7d86`；后续见 `docs/REVIEW-2.md`）”声明，说明旧统计与本地文档引用仅代表当时状态。 |
+| 6 | 完成（文档+边界修正） | `README.md` 审批 diff 预览说明补充：输入超过 256 KiB 或 2000 行，或 diff 计算超过 100ms 时省略预览并提示“变更内容过大，已省略预览”；同时将 256 KiB 改为按 UTF-8 字节计并修正行数计数（末尾换行不再多算 1 行），补多字节与 2000/2001 行边界单测。 |
+| 7 | 完成（文档，未启用 checkJs） | `README.md` 与 `docs/Design.md §15` 统一改为：e2e fixture `.mjs` 纳入非类型感知推荐规则与 `e2e/tsconfig.json` 的 `allowJs` 语法/模块解析范围（`checkJs: false`，不做 JS 类型检查）；未强行开启 `checkJs`。 |
+| 8 | 完成（清扫单测）+ 剩余关闭 | `packages/core/test/tmp-root.ts` 的 `sweepStaleRuns` 支持注入 `tmpDir`/存活性/时钟，新增死/活进程 staging root 与旧 legacy root 清扫单测；core `globalSetup/globalTeardown` 覆盖崩溃残留。server/cli/eval 正常路径均由测试文件 `afterAll`/`finally` 自清理；不引入跨包崩溃清扫基础设施（不挂账）。 |
+| 9 | 完成（测试加固） | 新增 `packages/cli/src/eval/contract.ts` 并在 `cases.ts` 接入：durable 事件同会话 `seq` 唯一且单调递增、`runId` 与同会话 `run.started`/终态事件一一配对（重复/缺失/terminal 缺 envelope runId 均报错）、`tool.started/completed` 按会话配对且 `started` 先于 `completed`；新增 `packages/cli/test/eval-contract.test.ts` 覆盖正反例。 |
+| 10 | 完成（代码/测试） | `files/diff.ts` 改为单次 `structuredPatch` + 100ms 超时；正常输出保持不变，超时返回“变更内容过大或差异计算超时，已省略预览”并用线性首尾行估算 `addedLines`/`removedLines`；新增 `packages/core/test/diff.test.ts`（常规/超长截断/强制超时）。 |
+| 11 | 完成（代码/测试） | `review/errors.ts` 新增 `classifyReviewReadFailure`，`runner.ts` 统一使用；“文件过大”、目录/不支持/编码等归 `unsupported_file`，不存在→`not_found`，权限/工作区越界→`permission_denied`，其余→`io_error`；`review.test.ts` 增补分类断言。 |
+| 12 | 完成（测试护栏） | 根目录新增 `vitest.setup.ts` 全局替换 `globalThis.fetch` 为抛错守卫，五个包（含新增 `packages/protocol/vitest.config.ts`）均接入并各自新增 `network-guard.test.ts` 断言已安装且调用会以守卫错误拒绝；需 HTTP 的测试继续注入 fake fetch/脚本化模型。 |
+
+- **本轮顺手关闭的问题（不新增挂账）**：
+  - `apply_patch` 多文件 `pathGlob` 规则：`permissions/rules.ts` 支持多目标路径判定（`allow` 须覆盖所有目标，`deny`/`ask` 任一匹配即生效），`engine.ts` 提供全部相对路径（空串代表工作区外目标，避免 allow 规则漏判越界目标）；新增权限单测。
+  - 审批预览边界与文档对齐：256 KiB 按 UTF-8 字节计、行数精确计数（恰好 2000 行可用，2001 行省略），补边界测试。
+  - `classifyReviewReadFailure` 采用消息前缀分类，避免路径名含“编码/不存在”等字样时误判。
+  - `settings.json` 的 `compaction.threshold` 运行期动态读取：`ContextManager` 支持阈值 getter，server 组合根传入 `() => config.readSettings().settings.compaction.threshold`；新增 manager 单测与 server context 集成断言，运行中修改阈值下一次检查生效。
+  - `sweepStaleRuns({ tmpDir })` 的清理校验使用注入临时根；`removeTempPath` 支持显式基目录，避免自定义 tmpDir 在 `os.tmpdir()` 外时静默不清。
+  - 源码注释不再引用本地未入库交接文档；README 限制补充 LLM 重试沿用锁定版 LangChain `AsyncCaller` 策略（个别 4xx 也可能被重试）。
+  - 本地 Backlog 已清空：历史已完成项移除，明确不做的项（H2/多 Agent、向量检索、LSP、PTY、自动更新、Rubric、记忆撤销 API、SSE 慢消费者背压、外部 eval 用例隔离、跨文件配置事务、per-server 内存/权限热刷新等）明确关闭，不再保留挂账项。
+- **验证（本轮主会话实跑）**：`pnpm install --frozen-lockfile --offline`、`pnpm typecheck`、`pnpm lint`、`pnpm test`（**748 passed**：protocol 66 / web 97 / core 474 / server 53 / cli 58）、`pnpm build`、`pnpm test:e2e`（**11 passed**）、`node packages/cli/dist/main.js eval`（**9/9**）全部退出码 0；真实模型 smoke（用户授权，少量）：临时 `CRA2_HOME` + 进程内 `CRA2_DEEPSEEK_API_KEY`，`config test --json` exit 0，`review examples/buggy.py --json --permission auto --max-rounds 4` 预期 exit 1，两次 smoke 检出 3–4 条问题（覆盖 `buggy.py:11` 空序列除零、`:18` 查找失败回退/IndexError、`:25` 裸 except；严重级别归属随模型输出波动），临时目录已移入回收站，未写入仓库/日志。
+- **最终状态**：H1 无后续断点，Backlog 为空，进入半冻结收口/提交材料阶段。
