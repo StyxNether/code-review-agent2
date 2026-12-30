@@ -123,7 +123,7 @@ export interface MemoryEventSink {
   appendEvent(
     sessionId: string,
     input: { type: 'memory.updated'; data: unknown; runId?: string },
-  ): Promise<unknown> | unknown;
+  ): unknown;
 }
 
 /** Minimal memory port exposed to tools (memory_search / remember). */

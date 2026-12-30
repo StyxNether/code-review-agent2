@@ -7,7 +7,6 @@ import {
   createRuntimeLlmSummarizer,
   createRuntimeReviewRunner,
   ReviewError,
-  type EnvInput,
 } from '@cra2/core';
 import type { PermissionMode } from '@cra2/protocol';
 import { flagSet, optionValue, parseCommandArgs } from '../args.js';
@@ -173,7 +172,7 @@ export async function runReview(
       ...(memory !== undefined ? { memory } : {}),
       appHome: config.paths.appHome,
       dataDir: config.paths.dataDir,
-      env: io.env as EnvInput,
+      env: io.env,
       onDiagnostic: (diagnostic) => {
         io.stderr(
           `警告：审查会话终态持久化失败（${diagnostic.code}）：${diagnostic.message}\n`,

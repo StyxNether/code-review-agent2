@@ -84,7 +84,7 @@ describe('response schema conformance', () => {
           new Response(JSON.stringify({ data: [{ id: 'mock-model' }] }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
-          })) as typeof fetch,
+          })),
       },
     });
     try {

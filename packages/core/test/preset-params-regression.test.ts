@@ -27,7 +27,7 @@ function fakeFetch(handler: () => Response): { fetch: typeof fetch; requests: Ca
     requests.push({ url, body });
     return handler();
   };
-  return { fetch: impl as typeof fetch, requests };
+  return { fetch: impl, requests };
 }
 
 function completionResponse(): Response {

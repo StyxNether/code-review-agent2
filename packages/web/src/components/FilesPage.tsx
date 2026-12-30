@@ -481,7 +481,7 @@ export function FilesPage({
                   type="button"
                   className="btn"
                   disabled={fileLoading}
-                  onClick={() => void loadFile(lastPage.nextOffset as number, true)}
+                  onClick={() => void loadFile(lastPage.nextOffset, true)}
                 >
                   加载下一页（从第 {String(lastPage.nextOffset)} 行开始）
                 </button>

@@ -32,7 +32,7 @@ function fakeFetch(
     requests.push(captured);
     return handler(captured, requests.length - 1);
   };
-  return { fetch: impl as typeof fetch, requests };
+  return { fetch: impl, requests };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -141,7 +141,7 @@ describe('listProviderModels (fake HTTP)', () => {
       name: 'LLMError',
       code: 'invalid_response',
       retryable: false,
-      message: expect.stringContaining('无法解析'),
+      message: expect.stringContaining('无法解析') as unknown,
     });
 
     const scalar = fakeFetch(() => jsonResponse('nope'));
@@ -357,7 +357,7 @@ describe('listProviderModels (fake HTTP)', () => {
       name: 'LLMError',
       code: 'aborted',
       retryable: false,
-      message: expect.stringContaining('已取消'),
+      message: expect.stringContaining('已取消') as unknown,
     });
     expect(observedAbort).toBe(true);
   });

@@ -5,7 +5,6 @@ import {
   createStorage,
   createToolExecutor,
   type PermissionRequest,
-  type ToolDef,
 } from '../src/index.js';
 import { makeWorkspace, writeText } from './helpers.js';
 
@@ -61,7 +60,7 @@ describe('credential approval redaction regressions', () => {
       let approvalCalls = 0;
       const patch = '*** Begin Patch\n*** Add File: .env\n+API_KEY=CUSTOMSECRETVALUE\n*** End Patch';
       const outcome = await executor.execute({
-        tool: applyTool as ToolDef<unknown>,
+        tool: applyTool,
         rawArgs: { patch, purpose: '创建配置' },
         sessionId: 's1',
         toolCallId: 'p1',

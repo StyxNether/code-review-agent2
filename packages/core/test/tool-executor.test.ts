@@ -45,8 +45,8 @@ describe('unified ToolExecutor', () => {
       emitDurable: emit,
     };
     const [r1, r2] = await Promise.all([
-      executor.execute({ ...baseRequest, tool: readTool as ToolDef<unknown>, rawArgs: { id: 'a' }, toolCallId: 'c1' }),
-      executor.execute({ ...baseRequest, tool: readTool as ToolDef<unknown>, rawArgs: { id: 'b' }, toolCallId: 'c2' }),
+      executor.execute({ ...baseRequest, tool: readTool, rawArgs: { id: 'a' }, toolCallId: 'c1' }),
+      executor.execute({ ...baseRequest, tool: readTool, rawArgs: { id: 'b' }, toolCallId: 'c2' }),
     ]);
     expect(r1.result.ok).toBe(true);
     expect(r2.result.ok).toBe(true);
@@ -73,13 +73,13 @@ describe('unified ToolExecutor', () => {
     await Promise.all([
       executor.execute({
         ...baseRequest,
-        tool: writeTool as ToolDef<unknown>,
+        tool: writeTool,
         rawArgs: { path: 'same.txt' },
         toolCallId: 'w1',
       }),
       executor.execute({
         ...baseRequest,
-        tool: writeTool as ToolDef<unknown>,
+        tool: writeTool,
         rawArgs: { path: 'same.txt' },
         toolCallId: 'w2',
       }),
@@ -91,13 +91,13 @@ describe('unified ToolExecutor', () => {
     await Promise.all([
       executor.execute({
         ...baseRequest,
-        tool: writeTool as ToolDef<unknown>,
+        tool: writeTool,
         rawArgs: { path: 'one.txt' },
         toolCallId: 'w3',
       }),
       executor.execute({
         ...baseRequest,
-        tool: writeTool as ToolDef<unknown>,
+        tool: writeTool,
         rawArgs: { path: 'two.txt' },
         toolCallId: 'w4',
       }),
@@ -127,7 +127,7 @@ describe('unified ToolExecutor', () => {
         },
       };
       const outcome = await executor.execute({
-        tool: commandTool as ToolDef<unknown>,
+        tool: commandTool,
         rawArgs: { command: 'cat .env', purpose: '读取配置' },
         sessionId: 's1',
         toolCallId: 'cmd-cred',

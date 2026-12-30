@@ -30,7 +30,7 @@ function fakeFetch(
     requests.push(request);
     return handler(request);
   };
-  return { fetch: impl as typeof fetch, requests };
+  return { fetch: impl, requests };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {

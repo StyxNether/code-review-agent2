@@ -103,8 +103,8 @@ describe('session agent runtime', () => {
       const readFileSchema = model.calls[0]?.options?.tools?.find((tool) => tool.name === 'read_file');
       expect(readFileSchema?.parameters).toMatchObject({
         type: 'object',
-        properties: expect.objectContaining({ path: expect.anything() }),
-        required: expect.arrayContaining(['path']),
+        properties: expect.objectContaining({ path: expect.anything() as unknown }) as unknown,
+        required: expect.arrayContaining(['path']) as unknown,
       });
       expect(result.usage.calls).toBe(1);
       expect(result.usage.cachedTokens).toBe(6);
@@ -140,7 +140,7 @@ describe('session agent runtime', () => {
       expect(ephemeral.length).toBeGreaterThan(0);
       expect(ephemeral.every((event) => !('seq' in event))).toBe(true);
       expect(ephemeral.map((event) => event.data)).toEqual(
-        expect.arrayContaining([{ delta: expect.any(String) }]),
+        expect.arrayContaining([{ delta: expect.any(String) as unknown }]) as unknown,
       );
       const session = storage.sessions.getSession(sessionId);
       expect(session?.status).toBe('idle');
@@ -1109,7 +1109,7 @@ describe('session agent runtime', () => {
         workspace: ws.workspace,
         dataDir: ws.dataDir,
         llm: model,
-        tools: [slowTool as unknown as ToolDef<never>],
+        tools: [slowTool],
         eventSink: (event) => events.push(event),
       });
       const pending = agent.sendMessage({ text: 'run slow tool' });
@@ -1318,7 +1318,9 @@ describe('session agent runtime', () => {
       expect(readText(workspace.root, 'undo.txt')).toBe('new content\n');
       const undo = await agent.undoLastTurn({ restoreFiles: true });
       expect(undo?.turn.status).toBe('undone');
-      expect(undo?.restoredFileChanges).toEqual([{ path: expect.stringContaining('undo.txt'), action: 'restored' }]);
+      expect(undo?.restoredFileChanges).toEqual([
+        { path: expect.stringContaining('undo.txt') as unknown, action: 'restored' },
+      ]);
       expect(readText(workspace.root, 'undo.txt')).toBe('old content\n');
       const events = storage.sessions.listEvents(sessionId);
       expect(events.some((event) => event.type === 'turn.undone')).toBe(true);

@@ -230,7 +230,10 @@ describe('config and onboarding endpoints', () => {
         },
       });
       expect(keep.status).toBe(200);
-      expect(JSON.parse(readFileSync(modelsPath, 'utf8')).providers[0].api_key).toBe('sk-test-secret-key-1234');
+      const savedModels = JSON.parse(readFileSync(modelsPath, 'utf8')) as {
+        providers: Array<{ api_key?: string }>;
+      };
+      expect(savedModels.providers[0]?.api_key).toBe('sk-test-secret-key-1234');
 
       // Explicit null clears the stored key.
       const cleared = await api(t.server, '/api/config', {

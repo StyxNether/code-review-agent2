@@ -1,6 +1,6 @@
 import tseslint from 'typescript-eslint';
 
-export default [
+export default tseslint.config(
   {
     ignores: [
       '**/node_modules/**',
@@ -10,13 +10,26 @@ export default [
       '**/*.mjs',
       '**/*.cjs',
       '**/*.d.ts',
+      '**/*.d.mts',
     ],
   },
-  ...tseslint.configs.recommended,
+  ...tseslint.configs.recommendedTypeChecked,
   {
     files: ['**/*.ts', '**/*.tsx'],
     languageOptions: {
       parserOptions: {
+        // Type-aware linting resolves each package's tsconfig (src + test);
+        // root config files outside a tsconfig share the base compiler options.
+        projectService: {
+          allowDefaultProject: [
+            'playwright.config.ts',
+            'packages/core/vitest.config.ts',
+            'packages/server/vitest.config.ts',
+            'packages/cli/vitest.config.ts',
+          ],
+          defaultProject: 'tsconfig.base.json',
+        },
+        tsconfigRootDir: import.meta.dirname,
         ecmaFeatures: { jsx: true },
       },
     },
@@ -26,6 +39,15 @@ export default [
         'error',
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' },
       ],
+      // Explicit async-correctness contract (also enabled by recommendedTypeChecked).
+      '@typescript-eslint/await-thenable': 'error',
+      '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/no-misused-promises': 'error',
+      // Port methods and test doubles legitimately use sync-shaped async
+      // callbacks and detached interface methods; these two rules conflict
+      // with those documented signatures.
+      '@typescript-eslint/require-await': 'off',
+      '@typescript-eslint/unbound-method': 'off',
     },
   },
-];
+);

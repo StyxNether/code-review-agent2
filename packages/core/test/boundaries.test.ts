@@ -113,7 +113,7 @@ describe('workspace dependency direction', () => {
 
   it('protocol has no workspace dependencies', () => {
     expect(allowedInternalDependencies.protocol).toEqual([]);
-    expect(readManifest('protocol').dependencies ?? {}).toEqual({ zod: expect.any(String) });
+    expect(readManifest('protocol').dependencies ?? {}).toEqual({ zod: expect.any(String) as unknown });
   });
 
   it('core does not import server, web, or cli', () => {

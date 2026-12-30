@@ -148,7 +148,7 @@ describe('session store v2', () => {
       await expect(
         storage.sessions.appendEvent(session.id, {
           type: 'run.started',
-          data: { runId: 'r1', kind: 'chat', model: 'P/m' } as never,
+          data: { runId: 'r1', kind: 'chat', model: 'P/m' },
         }),
       ).rejects.toThrow(/校验失败/);
       await expect(

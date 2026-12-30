@@ -195,7 +195,7 @@ export function ChatView({
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    void (async () => {
       try {
         // Fetch events first, then the session detail. The detail snapshot is
         // therefore at least as new as the event replay; any events written in

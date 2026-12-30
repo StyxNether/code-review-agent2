@@ -11,7 +11,6 @@ import {
   ReadTracker,
   type AgentEvent,
   type ApprovalHandler,
-  type EnvInput,
   type ReviewRunResult,
   type SessionAgent,
   type SessionRunResult,
@@ -34,6 +33,11 @@ import type {
   EvalTraceSummary,
   EvalUsageSummary,
 } from './types.js';
+
+/** Stringifies an arbitrary value without narrowing it to an object type. */
+function stringifyUnknown(value: unknown): string {
+  return String(value);
+}
 
 interface DurableEventView {
   seq: number;
@@ -812,7 +816,7 @@ async function runReviewCase(
     modelRef: model.modelRef,
     dataDir,
     appHome: dataDir,
-    env: {} as EnvInput,
+    env: {},
     ...(definition.request.maxRounds !== undefined
       ? { maxRounds: definition.request.maxRounds }
       : {}),
@@ -857,7 +861,7 @@ async function runReviewCase(
     approvalDenied: approvals.denied,
     ...(runCompleted !== undefined
       ? {
-          finishReason: String(
+          finishReason: stringifyUnknown(
             (runCompleted.data as { finishReason?: unknown }).finishReason ?? '',
           ),
         }
@@ -932,7 +936,7 @@ async function runAgentCase(
     dataDir,
     llm: model,
     projectId: workspaceRecord.id,
-    env: {} as EnvInput,
+    env: {},
     environment: {
       os: 'eval',
       platform: 'eval',

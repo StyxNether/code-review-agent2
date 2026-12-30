@@ -271,10 +271,10 @@ export function createOsEnvWriter(options: OsEnvWriterOptions = {}): EnvVarWrite
   }
   return {
     set(name, value) {
-      createPosixEnvWriter({ profilePath: resolvePosixProfilePath(options) }).set(name, value);
+      void createPosixEnvWriter({ profilePath: resolvePosixProfilePath(options) }).set(name, value);
     },
     remove(name) {
-      createPosixEnvWriter({ profilePath: resolvePosixProfilePath(options) }).remove(name);
+      void createPosixEnvWriter({ profilePath: resolvePosixProfilePath(options) }).remove(name);
     },
   };
 }

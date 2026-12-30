@@ -72,13 +72,18 @@ export interface ServerContext {
   close(): Promise<void>;
 }
 
+/** Stringifies an arbitrary value without narrowing it to an object type. */
+function stringifyUnknown(value: unknown): string {
+  return String(value);
+}
+
 const DEFAULT_LOGGER: ServerLogger = {
   info: (message) => {
     process.stderr.write(`[cra2] ${maskSecrets(message)}\n`);
   },
   error: (message, error) => {
     const detail =
-      error === undefined ? undefined : error instanceof Error ? error.message : String(error);
+      error === undefined ? undefined : error instanceof Error ? error.message : stringifyUnknown(error);
     process.stderr.write(
       `[cra2] ${maskSecrets(message)}${detail !== undefined && detail !== '' ? `：${maskSecrets(detail)}` : ''}\n`,
     );

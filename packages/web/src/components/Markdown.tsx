@@ -159,7 +159,7 @@ function textOf(node: ReactNode): string {
     return String(node);
   }
   if (Array.isArray(node)) {
-    return node.map((child) => textOf(child)).join('');
+    return Array.from(node as Iterable<ReactNode>, (child) => textOf(child)).join('');
   }
   if (isValidElement<{ children?: ReactNode }>(node)) {
     return textOf(node.props.children);

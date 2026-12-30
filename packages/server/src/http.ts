@@ -52,7 +52,11 @@ function tokenEquals(candidate: string, expected: string): boolean {
   return timingSafeEqual(a, b);
 }
 
-export function isAuthenticated(c: Context, token: string): boolean {
+export interface HeaderContext {
+  req: { header(name: string): string | undefined };
+}
+
+export function isAuthenticated(c: HeaderContext, token: string): boolean {
   const authorization = c.req.header('authorization');
   if (authorization !== undefined) {
     const match = /^Bearer\s+(.+)$/i.exec(authorization.trim());
