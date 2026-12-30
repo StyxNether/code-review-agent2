@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createTwoFilesPatch, FILE_HEADERS_ONLY } from 'diff';
 import type { ZodError } from 'zod';
-import type { ApprovalPreview, PlanItem, ToolResult } from '@cra2/protocol';
+import { isRecord, type ApprovalPreview, type PlanItem, type ToolResult } from '@cra2/protocol';
 import type {
   ApprovalHandler,
   CoreDurableEvent,
@@ -86,10 +86,6 @@ interface PathContext {
   purpose?: string;
   /** True when target paths could not be determined and masking must be conservative. */
   credentialFallback?: boolean;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function formatIssues(error: ZodError): string {
@@ -279,6 +275,8 @@ async function awaitAbortable<T>(promise: Promise<T>, signal?: AbortSignal): Pro
       },
       (error: unknown) => {
         signal.removeEventListener('abort', onAbort);
+        // Forward the approval wait's rejection reason unchanged.
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
         reject(error);
       },
     );

@@ -22,6 +22,7 @@ import { maskSecrets } from '../permissions/redact.js';
 import type { SessionRecord } from '../session/types.js';
 import type { Storage } from '../storage/index.js';
 import type { ToolDef } from '../tools/types.js';
+import { mergeUsageSummaries } from '../util/usage-summary.js';
 import { createBuiltinTools } from '../tools/builtin.js';
 import type { Workspace } from '../workspace/workspace.js';
 import {
@@ -188,59 +189,6 @@ function formatStdinContent(stdin: string): { content: string; truncated: boolea
 function reviewTools(allowExec: boolean): ToolDef<unknown>[] {
   const allowed = new Set<string>([...REVIEW_TOOL_BASE, ...(allowExec ? ['run_command'] : [])]);
   return (createBuiltinTools() as unknown as ToolDef<unknown>[]).filter((tool) => allowed.has(tool.name));
-}
-
-function mergeUsage(summaries: readonly UsageSummary[]): UsageSummary {
-  let calls = 0;
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let cachedTokens = 0;
-  let hasCached = false;
-  let cachedInput = 0;
-  let reasoningTokens = 0;
-  let hasReasoning = false;
-  const byModel: Record<
-    string,
-    { calls: number; inputTokens: number; outputTokens: number; cachedTokens?: number; cacheHitRate?: number }
-  > = {};
-  for (const summary of summaries) {
-    calls += summary.calls;
-    inputTokens += summary.inputTokens;
-    outputTokens += summary.outputTokens;
-    if (summary.cachedTokens !== undefined) {
-      hasCached = true;
-      cachedTokens += summary.cachedTokens;
-      cachedInput += summary.inputTokens;
-    }
-    if (summary.reasoningTokens !== undefined) {
-      hasReasoning = true;
-      reasoningTokens += summary.reasoningTokens;
-    }
-    for (const [model, item] of Object.entries(summary.byModel ?? {})) {
-      const existing = byModel[model] ?? { calls: 0, inputTokens: 0, outputTokens: 0 };
-      existing.calls += item.calls;
-      existing.inputTokens += item.inputTokens;
-      existing.outputTokens += item.outputTokens;
-      if (item.cachedTokens !== undefined) {
-        existing.cachedTokens = (existing.cachedTokens ?? 0) + item.cachedTokens;
-      }
-      byModel[model] = existing;
-    }
-  }
-  for (const item of Object.values(byModel)) {
-    if (item.cachedTokens !== undefined && item.inputTokens > 0) {
-      item.cacheHitRate = Math.min(1, item.cachedTokens / item.inputTokens);
-    }
-  }
-  return {
-    calls,
-    inputTokens,
-    outputTokens,
-    ...(hasCached ? { cachedTokens } : {}),
-    ...(hasCached && cachedInput > 0 ? { cacheHitRate: Math.min(1, cachedTokens / cachedInput) } : {}),
-    ...(hasReasoning ? { reasoningTokens } : {}),
-    ...(Object.keys(byModel).length > 0 ? { byModel } : {}),
-  };
 }
 
 function readReviewFileContent(input: {
@@ -447,7 +395,7 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
         result: secondParsed.result,
         runId: second.runId,
         sessionId: second.run.sessionId,
-        usage: mergeUsage([first.usage, second.usage]),
+        usage: mergeUsageSummaries([first.usage, second.usage]),
       };
     }
     throw new ReviewError(
@@ -814,7 +762,7 @@ export function createReviewRunner(options: ReviewRunnerOptions): ReviewRunner {
       sessionId: primarySessionId,
       workspaceId,
       format,
-      usage: mergeUsage(usageParts),
+      usage: mergeUsageSummaries(usageParts),
     });
   }
 

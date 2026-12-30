@@ -11,6 +11,7 @@ import type {
   TaskRuntimeOptions,
   TaskToolEvent,
   ToolDef,
+  ToolExecutor,
 } from '../src/index.js';
 import { makeTempDir } from './helpers.js';
 
@@ -27,6 +28,7 @@ describe('CoreRuntimePort v1 contract (Design §19.1)', () => {
       expect(typeof core.llm.listProviderModels).toBe('function');
       expect(core.storage.current).toBeDefined();
       expect(core.context.buildRequest).toBeTypeOf('function');
+      expect(core.tools.executor.execute).toBeTypeOf('function');
     } finally {
       await core.close();
     }
@@ -42,6 +44,7 @@ describe('CoreRuntimePort v1 contract (Design §19.1)', () => {
     >();
     expectTypeOf<TaskRuntimeOptions['context']>().toEqualTypeOf<ContextBuilder | undefined>();
     expectTypeOf<TaskRuntimeOptions['tools']>().toEqualTypeOf<readonly ToolDef[] | undefined>();
+    expectTypeOf<TaskRuntimeOptions['executor']>().toEqualTypeOf<ToolExecutor | undefined>();
     expectTypeOf<TaskResult['finishReason']>().toEqualTypeOf<
       'stop' | 'max_rounds' | 'cancelled' | 'error'
     >();

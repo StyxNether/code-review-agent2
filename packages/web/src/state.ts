@@ -1,3 +1,4 @@
+import { isRecord } from '@cra2/protocol/record';
 import type {
   EphemeralEvent,
   EventEnvelope,
@@ -138,10 +139,6 @@ function upsertMessage(messages: ChatMessageView[], message: ChatMessageView): C
 function addNotice(notices: ContextNotice[], text: string): ContextNotice[] {
   const next = [...notices, { id: `${String(notices.length + 1)}`, text }];
   return next.slice(-6);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** Applies one durable event envelope to the chat state (pure reducer). */

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Approval, ApprovalScope } from '@cra2/protocol';
+import { isRecord } from '@cra2/protocol/record';
 import { focusInsideDialog, trapTabKey } from '../dialog-focus';
 import { toolLabel } from './ToolCard';
 
@@ -23,8 +24,8 @@ export interface ApprovalModalProps {
 const RISK_LABELS: Record<string, string> = { low: '低风险', medium: '中风险', high: '高风险' };
 
 function commandCwd(args: unknown): string | undefined {
-  if (typeof args === 'object' && args !== null && !Array.isArray(args)) {
-    const cwd = (args as Record<string, unknown>).cwd;
+  if (isRecord(args)) {
+    const cwd = args.cwd;
     if (typeof cwd === 'string' && cwd !== '') {
       return cwd;
     }

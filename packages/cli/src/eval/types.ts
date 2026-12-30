@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { PermissionMode } from '@cra2/protocol';
+import { isRecord, type PermissionMode } from '@cra2/protocol';
 
 export interface EvalUsageInput {
   inputTokens: number;
@@ -187,10 +187,6 @@ const CALL_ROLES = new Set(['system', 'user', 'assistant', 'tool']);
 
 function fixtureError(file: string, message: string): Error {
   return new Error(`评测用例 ${file} 无效：${message}`);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function asRecord(value: unknown, where: string, file: string): Record<string, unknown> {

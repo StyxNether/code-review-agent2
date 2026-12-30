@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ToolCall } from '@cra2/protocol';
+import { isRecord } from '@cra2/protocol/record';
 import { api } from '../api';
 import type { ToolEventView } from '../state';
 import {
@@ -30,8 +31,8 @@ export function toolLabel(name: string): string {
 }
 
 function summarizeArgs(args: unknown): string {
-  if (typeof args === 'object' && args !== null && !Array.isArray(args)) {
-    const record = args as Record<string, unknown>;
+  if (isRecord(args)) {
+    const record = args;
     const parts: string[] = [];
     if (typeof record.path === 'string') {
       parts.push(`path=${record.path}`);
@@ -47,7 +48,7 @@ function summarizeArgs(args: unknown): string {
     }
     for (const key of ['old_string', 'new_string', 'content', 'patch']) {
       if (typeof record[key] === 'string') {
-        parts.push(`${key}=${(record[key] as string).slice(0, 60)}`);
+        parts.push(`${key}=${(record[key]).slice(0, 60)}`);
       }
     }
     if (parts.length > 0) {

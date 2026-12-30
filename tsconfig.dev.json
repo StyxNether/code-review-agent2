@@ -4,6 +4,7 @@
     "noEmit": true,
     "paths": {
       "@cra2/protocol": ["./packages/protocol/src/index.ts"],
+      "@cra2/protocol/record": ["./packages/protocol/src/record.ts"],
       "@cra2/core": ["./packages/core/src/index.ts"],
       "@cra2/server": ["./packages/server/src/index.ts"],
       "@cra2/web": ["./packages/web/src/index.ts"],

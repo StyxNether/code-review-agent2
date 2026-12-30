@@ -7,7 +7,6 @@ import {
   type EnvVarWriterPort,
   type ResolvedModel,
 } from '../config/service.js';
-import type { EnvInput } from '../command/env.js';
 import { createModel as createLlmModel, type ChatModelPort } from '../llm/model.js';
 import { probe, type ProbeResult } from '../llm/probe.js';
 import {
@@ -213,10 +212,11 @@ export async function createCore(options: CoreOptions): Promise<CoreRuntime> {
         storage: taskOptions.storage ?? storageFactory,
         context: taskOptions.context ?? context,
         dataDir: taskOptions.dataDir ?? dataDir,
+        executor: taskOptions.executor ?? executor,
         ...(taskOptions.env !== undefined
           ? { env: taskOptions.env }
           : options.env !== undefined
-            ? { env: options.env as EnvInput }
+            ? { env: options.env }
             : {}),
       });
     },
