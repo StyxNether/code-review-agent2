@@ -229,6 +229,10 @@ export function createPermissionEngine(options: PermissionEngineOptions = {}): P
           }
         : defaultRiskFor(request.kind, credential, outsideWorkspace);
 
+    // Keep empty relative paths for outside-workspace targets: a pathGlob
+    // allow rule must not match a multi-file request where another target
+    // lacks a workspace-relative path (Design §7.2).
+    const relativePaths = paths.map((item) => item.relativePath);
     const context: RuleMatchContext = {
       tool: request.tool,
       kind: request.kind,
@@ -237,6 +241,7 @@ export function createPermissionEngine(options: PermissionEngineOptions = {}): P
       ...(paths[0]?.relativePath !== undefined && paths[0].relativePath !== ''
         ? { relativePath: paths[0].relativePath }
         : {}),
+      ...(relativePaths.length > 0 ? { relativePaths } : {}),
       outsideWorkspace,
       credential,
     };

@@ -689,6 +689,49 @@ describe('permission engine matrix', () => {
     expect(defaults.getAuditLog()).toHaveLength(DEFAULT_AUDIT_LOG_LIMIT);
   });
 
+  it('matches pathGlob rules against all apply_patch target paths', () => {
+    const { root, workspace } = makeWorkspace('perm-multipath');
+    writeText(root, 'src/a.ts', 'a\n');
+    writeText(root, 'secrets/b.ts', 'b\n');
+    const src = workspace.resolve('src/a.ts');
+    const secret = workspace.resolve('secrets/b.ts');
+    const req = (paths: PermissionRequest['paths']) =>
+      request({ kind: 'mutate', tool: 'apply_patch', mode: 'ask', paths });
+
+    const allow = createPermissionEngine({
+      workspace,
+      rules: [{ tools: ['apply_patch'], pathGlob: 'src/**', effect: 'allow', scope: 'global' }],
+    });
+    expect(allow.evaluate(req([src])).effect).toBe('allow');
+    // A patch that also touches a path outside the allow rule falls back to ask.
+    expect(allow.evaluate(req([src, secret])).effect).toBe('ask');
+
+    const deny = createPermissionEngine({
+      workspace,
+      rules: [{ tools: ['apply_patch'], pathGlob: 'secrets/**', effect: 'deny', scope: 'global' }],
+    });
+    // A deny rule triggers when any file in the multi-file patch matches.
+    expect(deny.evaluate(req([src, secret])).effect).toBe('deny');
+    expect(deny.evaluate(req([src])).effect).toBe('ask');
+
+    // Outside-workspace targets have no relative path; a pathGlob allow rule
+    // must not match when any target escapes the workspace.
+    const outside = workspace.resolve('../outside.ts');
+    const outsideAllow = createPermissionEngine({
+      workspace,
+      rules: [
+        {
+          tools: ['apply_patch'],
+          pathGlob: 'src/**',
+          outsideWorkspace: true,
+          effect: 'allow',
+          scope: 'global',
+        },
+      ],
+    });
+    expect(outsideAllow.evaluate(req([src, outside])).effect).not.toBe('allow');
+  });
+
   it('follows rule priority: session allow > session deny > project/global > mode default', () => {
     const projectRules: PermissionRule[] = [
       { tools: ['write_file'], effect: 'deny', scope: 'workspace' },

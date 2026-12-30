@@ -8,6 +8,8 @@ export interface RuleMatchContext {
   /** True when the command contains unparseable shell constructs. */
   commandUnparseable?: boolean;
   relativePath?: string;
+  /** All relative paths touched by the request; empty strings mark outside-workspace targets. */
+  relativePaths?: readonly string[];
   outsideWorkspace: boolean;
   credential: boolean;
 }
@@ -100,7 +102,20 @@ export function ruleMatches(rule: PermissionRule, context: RuleMatchContext): bo
     }
   }
   if (rule.pathGlob !== undefined) {
-    if (context.relativePath === undefined || !matchPathGlob(rule.pathGlob, context.relativePath)) {
+    const candidates =
+      context.relativePaths !== undefined && context.relativePaths.length > 0
+        ? context.relativePaths
+        : context.relativePath !== undefined
+          ? [context.relativePath]
+          : [];
+    if (candidates.length === 0) {
+      return false;
+    }
+    const matches = candidates.map((candidate) => matchPathGlob(rule.pathGlob ?? '', candidate));
+    // Allow rules must cover every target path; deny/ask rules trigger when
+    // any target path matches (e.g. a multi-file patch touching a denied dir).
+    const matched = rule.effect === 'allow' ? matches.every(Boolean) : matches.some(Boolean);
+    if (!matched) {
       return false;
     }
   }
